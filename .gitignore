@@ -6,6 +6,7 @@
 backend.env
 
 # Go / Gateway binaries, tests & databases
+gateway/stenix
 gateway/steno
 *.exe
 *.exe~

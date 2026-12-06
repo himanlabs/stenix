@@ -30,9 +30,11 @@ type MetricEvent struct {
 	CacheSavedUSD     float64   `json:"cache_saved_usd"`
 	OverheadMs        int64     `json:"overhead_ms"`
 	Folded            bool      `json:"folded"`
+	HiddenFound       int       `json:"hidden_found"`
 	HiddenDropped     int       `json:"hidden_dropped"`
 	InvisibleChars    int       `json:"invisible_chars"`
 	SuspiciousPhrases int       `json:"suspicious_phrases"`
+	Fallbacks         int       `json:"fallbacks"`
 	RepeatStep        bool      `json:"repeat_step"`
 	RepeatSavedUSD    float64   `json:"repeat_saved_usd"`
 }
@@ -58,8 +60,7 @@ type ControlPlane struct {
 	closeOnce sync.Once
 
 	cfgMu            sync.RWMutex
-	safeMode         string
-	untrustedLabel   bool
+	safetyCfg        SafetyConfig
 	stepCacheEnabled bool
 }
 
@@ -95,9 +96,11 @@ func NewControlPlane(dbPath string) (*ControlPlane, error) {
 		cache_saved_usd REAL NOT NULL DEFAULT 0,
 		overhead_ms INTEGER NOT NULL,
 		folded INTEGER NOT NULL,
+		hidden_found INTEGER NOT NULL DEFAULT 0,
 		hidden_dropped INTEGER NOT NULL DEFAULT 0,
 		invisible_chars INTEGER NOT NULL DEFAULT 0,
 		suspicious_phrases INTEGER NOT NULL DEFAULT 0,
+		fallbacks INTEGER NOT NULL DEFAULT 0,
 		repeat_step INTEGER NOT NULL DEFAULT 0,
 		repeat_saved_usd REAL NOT NULL DEFAULT 0
 	);`
@@ -116,9 +119,11 @@ func NewControlPlane(dbPath string) (*ControlPlane, error) {
 		`ALTER TABLE metrics ADD COLUMN billed_usd REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN pruning_saved_usd REAL NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN cache_saved_usd REAL NOT NULL DEFAULT 0`,
+		`ALTER TABLE metrics ADD COLUMN hidden_found INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN hidden_dropped INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN invisible_chars INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN suspicious_phrases INTEGER NOT NULL DEFAULT 0`,
+		`ALTER TABLE metrics ADD COLUMN fallbacks INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN repeat_step INTEGER NOT NULL DEFAULT 0`,
 		`ALTER TABLE metrics ADD COLUMN repeat_saved_usd REAL NOT NULL DEFAULT 0`,
 	}
@@ -137,19 +142,17 @@ func NewControlPlane(dbPath string) (*ControlPlane, error) {
 	cp := &ControlPlane{
 		db:               db,
 		ops:              make(chan controlOp, 4096),
-		safeMode:         safetyCfg.Mode,
-		untrustedLabel:   safetyCfg.UntrustedLabel,
-		stepCacheEnabled: !strings.EqualFold(strings.TrimSpace(getEnv("STENO_STEP_CACHE", "true")), "false"),
+		safetyCfg:        safetyCfg,
+		stepCacheEnabled: !strings.EqualFold(strings.TrimSpace(getEnvAny([]string{"STENIX_STEP_CACHE", "STENO_STEP_CACHE"}, "true")), "false"),
 	}
 	cp.wg.Add(1)
 	go cp.ingestLoop()
 	return cp, nil
 }
 
-func (cp *ControlPlane) SetRuntimeConfig(safeMode string, untrustedLabel bool, stepCacheEnabled bool) {
+func (cp *ControlPlane) SetRuntimeConfig(cfg SafetyConfig, stepCacheEnabled bool) {
 	cp.cfgMu.Lock()
-	cp.safeMode = safeMode
-	cp.untrustedLabel = untrustedLabel
+	cp.safetyCfg = cfg
 	cp.stepCacheEnabled = stepCacheEnabled
 	cp.cfgMu.Unlock()
 }
@@ -215,9 +218,9 @@ func (cp *ControlPlane) handleInsert(ev MetricEvent) {
 			prompt_tokens, cached_tokens, completion_tokens,
 			billed_usd, pruning_saved_usd, cache_saved_usd,
 			overhead_ms, folded,
-			hidden_dropped, invisible_chars, suspicious_phrases,
+			hidden_found, hidden_dropped, invisible_chars, suspicious_phrases, fallbacks,
 			repeat_step, repeat_saved_usd
-		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
+		) VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)`,
 		ev.RequestID,
 		ev.Timestamp.UTC().Format(time.RFC3339),
 		ev.Path, ev.Provider, ev.Model, ev.Mode,
@@ -225,11 +228,11 @@ func (cp *ControlPlane) handleInsert(ev MetricEvent) {
 		ev.PromptTokens, ev.CachedTokens, ev.CompletionTokens,
 		ev.BilledUSD, ev.PruningSavedUSD, ev.CacheSavedUSD,
 		ev.OverheadMs, foldedInt,
-		ev.HiddenDropped, ev.InvisibleChars, ev.SuspiciousPhrases,
+		ev.HiddenFound, ev.HiddenDropped, ev.InvisibleChars, ev.SuspiciousPhrases, ev.Fallbacks,
 		repeatInt, ev.RepeatSavedUSD,
 	)
 	if err != nil {
-		log.Printf("[steno-control] sqlite insert error: %v", err)
+		log.Printf("[stenix-control] sqlite insert error: %v", err)
 	}
 }
 
@@ -273,7 +276,7 @@ func (cp *ControlPlane) handleUsageUpdate(u UsageUpdate) {
 		billedUSD, pruningSavedUSD, cacheSavedUSD, repeatSavedUSD, u.RequestID,
 	)
 	if err != nil {
-		log.Printf("[steno-control] sqlite usage update error: %v", err)
+		log.Printf("[stenix-control] sqlite usage update error: %v", err)
 	}
 }
 
@@ -307,7 +310,7 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	var totalReqs, totalTokensSaved, totalPromptTokens, totalCachedTokens int
-	var totalHiddenDropped, totalInvisibleChars, totalSuspiciousPhrases, totalRepeatSteps int
+	var totalHiddenFound, totalHiddenDropped, totalInvisibleChars, totalSuspiciousPhrases, totalFallbacks, totalRepeatSteps int
 	var totalOrig, totalPruned int64
 	var avgOverhead, totalBilledUSD, totalPruningSavedUSD, totalCacheSavedUSD, totalRepeatSavedUSD float64
 
@@ -322,15 +325,17 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 		       COALESCE(SUM(billed_usd),0),
 		       COALESCE(SUM(pruning_saved_usd),0),
 		       COALESCE(SUM(cache_saved_usd),0),
+		       COALESCE(SUM(hidden_found),0),
 		       COALESCE(SUM(hidden_dropped),0),
 		       COALESCE(SUM(invisible_chars),0),
 		       COALESCE(SUM(suspicious_phrases),0),
+		       COALESCE(SUM(fallbacks),0),
 		       COALESCE(SUM(repeat_step),0),
 		       COALESCE(SUM(repeat_saved_usd),0)
 		FROM metrics`).Scan(
 		&totalReqs, &totalTokensSaved, &totalOrig, &totalPruned, &avgOverhead,
 		&totalPromptTokens, &totalCachedTokens, &totalBilledUSD, &totalPruningSavedUSD, &totalCacheSavedUSD,
-		&totalHiddenDropped, &totalInvisibleChars, &totalSuspiciousPhrases, &totalRepeatSteps, &totalRepeatSavedUSD,
+		&totalHiddenFound, &totalHiddenDropped, &totalInvisibleChars, &totalSuspiciousPhrases, &totalFallbacks, &totalRepeatSteps, &totalRepeatSavedUSD,
 	)
 
 	reductionPct := 0.0
@@ -353,7 +358,7 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 		       prompt_tokens, cached_tokens, completion_tokens,
 		       billed_usd, pruning_saved_usd, cache_saved_usd,
 		       overhead_ms, folded,
-		       hidden_dropped, invisible_chars, suspicious_phrases,
+		       hidden_found, hidden_dropped, invisible_chars, suspicious_phrases, fallbacks,
 		       repeat_step, repeat_saved_usd
 		FROM metrics ORDER BY id DESC LIMIT 15`)
 	var recent []MetricEvent
@@ -369,7 +374,7 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 				&ev.PromptTokens, &ev.CachedTokens, &ev.CompletionTokens,
 				&ev.BilledUSD, &ev.PruningSavedUSD, &ev.CacheSavedUSD,
 				&ev.OverheadMs, &foldedInt,
-				&ev.HiddenDropped, &ev.InvisibleChars, &ev.SuspiciousPhrases,
+				&ev.HiddenFound, &ev.HiddenDropped, &ev.InvisibleChars, &ev.SuspiciousPhrases, &ev.Fallbacks,
 				&repeatInt, &ev.RepeatSavedUSD,
 			); err == nil {
 				ev.Timestamp, _ = time.Parse(time.RFC3339, tsStr)
@@ -381,8 +386,7 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 	}
 
 	cp.cfgMu.RLock()
-	safeMode := cp.safeMode
-	untrustedLabel := cp.untrustedLabel
+	safetyCfg := cp.safetyCfg
 	stepCacheEnabled := cp.stepCacheEnabled
 	cp.cfgMu.RUnlock()
 
@@ -399,14 +403,17 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 		"cache_hit_pct":            cacheHitPct,
 		"reduction_pct":            reductionPct,
 		"avg_overhead_ms":          avgOverhead,
+		"total_hidden_found":       totalHiddenFound,
 		"total_hidden_dropped":     totalHiddenDropped,
 		"total_invisible_chars":    totalInvisibleChars,
 		"total_suspicious_phrases": totalSuspiciousPhrases,
+		"total_safety_fallbacks":   totalFallbacks,
 		"total_repeat_steps":       totalRepeatSteps,
 		"repeat_step_pct":          repeatStepPct,
 		"repeat_saved_usd":         totalRepeatSavedUSD,
-		"safe_mode":                safeMode,
-		"untrusted_label":          untrustedLabel,
+		"safe_mode":                safetyCfg.Mode,
+		"untrusted_label":          safetyCfg.UntrustedLabel,
+		"drop_aria_hidden":         safetyCfg.DropAriaHidden,
 		"step_cache_enabled":       stepCacheEnabled,
 		"recent":                   recent,
 	})
@@ -415,7 +422,7 @@ func (cp *ControlPlane) handleStats(w http.ResponseWriter, r *http.Request) {
 func (cp *ControlPlane) handleDashboard(w http.ResponseWriter, r *http.Request) {
 	w.Header().Set("Content-Type", "text/html; charset=utf-8")
 	_, _ = w.Write([]byte(`<!doctype html>
-<html><head><title>Steno Control Plane</title>
+<html><head><title>Stenix Control Plane</title>
 <style>
   body { font-family: system-ui, sans-serif; background: #060608; color: #f4f4f5; margin: 2rem; }
   .grid { display: grid; grid-template-columns: repeat(3, 1fr); gap: 1rem; margin-bottom: 2rem; }
@@ -425,7 +432,7 @@ func (cp *ControlPlane) handleDashboard(w http.ResponseWriter, r *http.Request) 
   table { width: 100%; border-collapse: collapse; background: #0c0c10; border-radius: 10px; overflow: hidden; }
   th, td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid #27272a; font-size: 0.85rem; }
 </style></head><body>
-  <h2>Steno — Browser-Agent Efficiency, Safety &amp; Repeat-Step Control Plane</h2>
+  <h2>Stenix — Browser-Agent Efficiency, Safety &amp; Repeat-Step Control Plane</h2>
   <div class="grid">
     <div class="card"><div>Tokens Saved</div><div class="val" id="tokens">-</div><div class="sub" id="reqs">-</div></div>
     <div class="card"><div>Model-Aware Saved</div><div class="val" id="dollars">-</div><div class="sub" id="billed">-</div></div>
@@ -451,9 +458,9 @@ func (cp *ControlPlane) handleDashboard(w http.ResponseWriter, r *http.Request) 
       document.getElementById('billed').textContent = 'Provider billed: $' + (d.provider_billed_usd || 0).toFixed(4);
       document.getElementById('cache').textContent = (d.cache_hit_pct || 0).toFixed(1) + '%';
       document.getElementById('pct').textContent = 'Avg payload cut: ' + d.reduction_pct.toFixed(1) + '%';
-      const totalFlags = (d.total_hidden_dropped || 0) + (d.total_invisible_chars || 0) + (d.total_suspicious_phrases || 0);
-      document.getElementById('safety').textContent = totalFlags.toLocaleString() + ' flags';
-      document.getElementById('safety-sub').textContent = (d.safe_mode || 'flag').toUpperCase() + ': ' + (d.total_hidden_dropped || 0) + ' hidden, ' + (d.total_invisible_chars || 0) + ' inv, ' + (d.total_suspicious_phrases || 0) + ' susp';
+      const totalFlags = (d.total_hidden_found || 0) + (d.total_invisible_chars || 0) + (d.total_suspicious_phrases || 0);
+      document.getElementById('safety').textContent = totalFlags.toLocaleString() + ' findings';
+      document.getElementById('safety-sub').textContent = (d.safe_mode || 'flag').toUpperCase() + ' (unique pages): ' + (d.total_hidden_found || 0) + ' hidden (' + (d.total_hidden_dropped || 0) + ' dropped), ' + (d.total_invisible_chars || 0) + ' inv, ' + (d.total_suspicious_phrases || 0) + ' susp';
       document.getElementById('repeat').textContent = (d.repeat_step_pct || 0).toFixed(1) + '%';
       document.getElementById('repeat-sub').textContent = (d.total_repeat_steps || 0) + ' repeats ($' + (d.repeat_saved_usd || 0).toFixed(4) + ' potential)';
       document.getElementById('lat').textContent = d.avg_overhead_ms.toFixed(1) + ' ms';
@@ -462,7 +469,7 @@ func (cp *ControlPlane) handleDashboard(w http.ResponseWriter, r *http.Request) 
       for (const r of (d.recent || [])) {
         const savedUsd = (r.pruning_saved_usd || 0) + (r.cache_saved_usd || 0);
         const safetyParts = [];
-        if (r.hidden_dropped) safetyParts.push(r.hidden_dropped + ' hid');
+        if (r.hidden_found) safetyParts.push(r.hidden_found + ' hid' + (r.hidden_dropped ? ' (' + r.hidden_dropped + ' drop)' : ''));
         if (r.invisible_chars) safetyParts.push(r.invisible_chars + ' inv');
         if (r.suspicious_phrases) safetyParts.push(r.suspicious_phrases + ' susp');
         const tr = document.createElement('tr');

@@ -74,9 +74,9 @@ export function ShadowAuditModal({
   const cfg = PROVIDER_CONFIG[provider];
 
   const envSnippet = `UPSTREAM_URL=${cfg.upstream}
-STENO_MODE=shadow
-STENO_CACHE_MODE=prefix_lock
-STENO_FOLD=false`;
+STENIX_MODE=shadow
+STENIX_CACHE_MODE=prefix_lock
+STENIX_FOLD=false`;
 
   const dockerSnippet = `cd gateway
 docker compose up -d --build`;

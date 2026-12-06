@@ -34,9 +34,11 @@ interface MetricEvent {
   cache_saved_usd?: number;
   overhead_ms: number;
   folded: boolean;
+  hidden_found?: number;
   hidden_dropped?: number;
   invisible_chars?: number;
   suspicious_phrases?: number;
+  fallbacks?: number;
   repeat_step?: boolean;
   repeat_saved_usd?: number;
 }
@@ -53,20 +55,25 @@ interface StatsResponse {
   cache_hit_pct?: number;
   reduction_pct: number;
   avg_overhead_ms: number;
+  total_hidden_found?: number;
   total_hidden_dropped?: number;
   total_invisible_chars?: number;
   total_suspicious_phrases?: number;
+  total_safety_fallbacks?: number;
   total_repeat_steps?: number;
   repeat_step_pct?: number;
   repeat_saved_usd?: number;
   safe_mode?: string;
   untrusted_label?: boolean;
+  drop_aria_hidden?: boolean;
   step_cache_enabled?: boolean;
   recent: MetricEvent[] | null;
 }
 
 const CONTROL_URL =
-  process.env.NEXT_PUBLIC_STENO_CONTROL_URL || "http://localhost:9090";
+  process.env.NEXT_PUBLIC_STENIX_CONTROL_URL ||
+  process.env.NEXT_PUBLIC_STENO_CONTROL_URL ||
+  "http://localhost:9090";
 
 export default function ControlPlaneDashboard() {
   const [stats, setStats] = useState<StatsResponse | null>(null);
@@ -94,7 +101,7 @@ export default function ControlPlaneDashboard() {
 
   const rows = stats?.recent ?? [];
   const totalSafetyFlags =
-    (stats?.total_hidden_dropped ?? 0) +
+    (stats?.total_hidden_found ?? 0) +
     (stats?.total_invisible_chars ?? 0) +
     (stats?.total_suspicious_phrases ?? 0);
 
@@ -114,7 +121,7 @@ export default function ControlPlaneDashboard() {
               <div className="flex h-7 w-7 items-center justify-center rounded-md border border-emerald-400/30 bg-emerald-400/10 font-mono text-xs font-bold text-emerald-300">
                 S/
               </div>
-              <h1 className="text-base font-semibold text-white">Steno Control Plane</h1>
+              <h1 className="text-base font-semibold text-white">Stenix Control Plane</h1>
             </div>
             <Badge
               variant="outline"
@@ -191,18 +198,19 @@ export default function ControlPlaneDashboard() {
           </Card>
 
           <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
-            <div className="font-mono text-xs text-zinc-400">WEB SAFETY SCAN</div>
+            <div className="font-mono text-xs text-zinc-400">WEB SAFETY SCAN (UNIQUE PAGES)</div>
             <div className="mt-2 flex items-baseline gap-2 font-mono text-3xl font-semibold text-amber-300 tabular-nums">
               <span>{totalSafetyFlags.toLocaleString()}</span>
               <span className="text-sm font-normal text-zinc-400">
-                {stats?.safe_mode === "sanitize" ? "neutralized" : "flagged"}
+                {stats?.safe_mode === "sanitize" ? "findings" : "flagged"}
               </span>
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-500">
               <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
               <span>
-                {stats?.total_hidden_dropped ?? 0} hidden DOM • {stats?.total_invisible_chars ?? 0}{" "}
-                invisible • {stats?.total_suspicious_phrases ?? 0} suspicious
+                {stats?.total_hidden_found ?? 0} hidden ({stats?.total_hidden_dropped ?? 0} dropped) •{" "}
+                {stats?.total_invisible_chars ?? 0} invisible •{" "}
+                {stats?.total_suspicious_phrases ?? 0} suspicious
               </span>
             </div>
           </Card>
@@ -268,11 +276,17 @@ export default function ControlPlaneDashboard() {
                 rows.map((r, i) => {
                   const savedUsd = (r.pruning_saved_usd ?? 0) + (r.cache_saved_usd ?? 0);
                   const safetyFlags =
-                    (r.hidden_dropped ?? 0) +
+                    (r.hidden_found ?? 0) +
                     (r.invisible_chars ?? 0) +
                     (r.suspicious_phrases ?? 0);
                   const safetyParts: string[] = [];
-                  if (r.hidden_dropped) safetyParts.push(`${r.hidden_dropped} hid`);
+                  if (r.hidden_found) {
+                    safetyParts.push(
+                      r.hidden_dropped
+                        ? `${r.hidden_found} hid (${r.hidden_dropped} drop)`
+                        : `${r.hidden_found} hid`
+                    );
+                  }
                   if (r.invisible_chars) safetyParts.push(`${r.invisible_chars} inv`);
                   if (r.suspicious_phrases) safetyParts.push(`${r.suspicious_phrases} susp`);
 

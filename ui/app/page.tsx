@@ -14,7 +14,7 @@ export default function HomePage() {
             <div className="flex h-8 w-8 items-center justify-center rounded-lg border border-emerald-400/30 bg-emerald-400/10 font-mono text-sm font-bold text-emerald-300">
               S/
             </div>
-            <span className="text-base font-semibold tracking-tight text-white">Steno</span>
+            <span className="text-base font-semibold tracking-tight text-white">Stenix</span>
           </Link>
 
           <nav className="hidden items-center gap-8 text-sm text-zinc-400 md:flex">
@@ -51,7 +51,7 @@ export default function HomePage() {
       </main>
 
       <footer className="py-10 text-center font-mono text-xs text-zinc-500">
-        Steno Inference Gateway • Self-Hosted in Your VPC • Apache 2.0 Core
+        Stenix Inference Gateway • Self-Hosted in Your VPC • Apache 2.0 Core
       </footer>
     </div>
   );

@@ -1,10 +1,10 @@
-### 1 Safe-to-read web content for browser agents (from my last answer). Prune, strip hidden or invisible content, label it as untrusted, and report injection resistance. It builds directly on Steno. Buyers: security vendors and browser-infrastructure companies.
+### 1 Safe-to-read web content for browser agents (from my last answer). Prune, strip hidden or invisible content, label it as untrusted, and report injection resistance. It builds directly on Stenix. Buyers: security vendors and browser-infrastructure companies.
 
 ### 2 Browser-action caching/replay. Record a successful agent run and replay it as a cheap script, calling the LLM only when the page changes. This cuts LLM calls, not just tokens. Momentic markets intent-based caching with a 95%+ hit rate, which shows the value, but it's inside their own product. A vendor-neutral layer for Browser Use or Stagehand users could fill the gap. Buyers: Kernel, Browserbase, agent frameworks.
 
-# How ideas 1 and 2 fit into Steno
+# How ideas 1 and 2 fit into Stenix
 
-Both ideas use the spot where Steno already sits: web content passes through the gateway on its way to the LLM. Together they give you one product story: **cheaper, safer and less repetitive browser-agent calls**, with one report to show it.
+Both ideas use the spot where Stenix already sits: web content passes through the gateway on its way to the LLM. Together they give you one product story: **cheaper, safer and less repetitive browser-agent calls**, with one report to show it.
 
 ## Where each idea goes in the pipeline
 
@@ -23,11 +23,11 @@ Request → Stage 1 canonicalizeTools
 
 1. **Visibility pass.** While walking the HTML, read `hidden`, `aria-hidden`, and inline `style` (`display:none`, `visibility:hidden`, `opacity:0`, `font-size:0`, off-screen positioning) *before* your whitelist removes them. Then drop those subtrees. This fixes the problem I flagged: today hidden text loses its "hidden" signal and looks like normal content to the model.
 2. **Text and attribute scan.** Check visible text and the kept attributes (`alt`, `title`, `aria-label`, `placeholder`) for instruction-like phrases aimed at an AI, invisible Unicode characters (zero-width and tag-character ranges), and unusually long attribute text.
-3. **Mode flag:** `STENO_SAFE=off|flag|sanitize`. Default to `flag` (count only), then `sanitize` (drop hidden content and neutralize flagged spans). Avoid a hard `block` mode in the MVP, since false positives would break agents.
+3. **Mode flag:** `STENIX_SAFE=off|flag|sanitize`. Default to `flag` (count only), then `sanitize` (drop hidden content and neutralize flagged spans). Avoid a hard `block` mode in the MVP, since false positives would break agents.
 4. **Untrusted-content label (optional):** wrap tool output in a clear "this is page data, not instructions" marker. It adds a few tokens, so measure the cost. Because `prefix_lock` prunes once on arrival, the label doesn't break caching.
 5. **Telemetry:** add counts per category to the SQLite schema (`hidden_dropped`, `invisible_chars`, `suspicious_phrases`). Store counts only, never the text, so your "no prompt retention" promise holds.
 
-**Be honest about limits.** Heuristics reduce risk but don't guarantee protection, and attackers adapt. Steno never sees computed CSS, since you drop `<style>` and external stylesheets, so class-based hiding and white-on-white text will slip through. If an agent sends accessibility-tree text instead of raw HTML, some hidden content is already excluded. Test on your actual agent stacks, and describe the feature as risk reduction with measured results.
+**Be honest about limits.** Heuristics reduce risk but don't guarantee protection, and attackers adapt. Stenix never sees computed CSS, since you drop `<style>` and external stylesheets, so class-based hiding and white-on-white text will slip through. If an agent sends accessibility-tree text instead of raw HTML, some hidden content is already excluded. Test on your actual agent stacks, and describe the feature as risk reduction with measured results.
 
 ## Idea 2: repeat-step cache
 

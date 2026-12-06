@@ -5,7 +5,6 @@ import (
 	"encoding/hex"
 	"encoding/json"
 	"fmt"
-	"os"
 	"strings"
 	"sync"
 )
@@ -24,7 +23,7 @@ type StepCache struct {
 }
 
 func NewStepCache() *StepCache {
-	enabled := !strings.EqualFold(strings.TrimSpace(os.Getenv("STENO_STEP_CACHE")), "false")
+	enabled := !strings.EqualFold(strings.TrimSpace(getEnvAny([]string{"STENIX_STEP_CACHE", "STENO_STEP_CACHE"}, "true")), "false")
 	maxSize := getEnvInt("STEP_CACHE_SIZE", defaultStepCacheSize, 64)
 	return &StepCache{
 		enabled: enabled,

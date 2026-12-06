@@ -3,11 +3,14 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
 	"encoding/json"
 	stdhtml "html"
 	"os"
+	"regexp"
 	"strconv"
 	"strings"
+	"sync"
 	"time"
 
 	"golang.org/x/net/html"
@@ -23,12 +26,52 @@ type OptimizationStats struct {
 	Safety        SafetyStats
 }
 
+const maxCacheableBytes = 256 * 1024
+
+type pruneResult struct {
+	out   string
+	stats SafetyStats
+}
+
+type resultCache struct {
+	mu    sync.Mutex
+	m     map[[32]byte]pruneResult
+	order [][32]byte
+	max   int
+}
+
+func newResultCache(max int) *resultCache {
+	return &resultCache{m: make(map[[32]byte]pruneResult), max: max}
+}
+
+func (c *resultCache) get(k [32]byte) (pruneResult, bool) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	r, ok := c.m[k]
+	return r, ok
+}
+
+func (c *resultCache) put(k [32]byte, r pruneResult) {
+	c.mu.Lock()
+	defer c.mu.Unlock()
+	if _, ok := c.m[k]; ok {
+		return
+	}
+	if len(c.order) >= c.max {
+		delete(c.m, c.order[0])
+		c.order = c.order[1:]
+	}
+	c.m[k] = r
+	c.order = append(c.order, k)
+}
+
 type OptimizationEngine struct {
 	folder      *StateFolder
 	foldTimeout time.Duration
 	cacheMode   string
 	keepRecent  int
 	safety      SafetyConfig
+	cache       *resultCache
 }
 
 func NewOptimizationEngine(folder *StateFolder) *OptimizationEngine {
@@ -39,13 +82,13 @@ func NewOptimizationEngine(folder *StateFolder) *OptimizationEngine {
 		}
 	}
 
-	cacheMode := strings.ToLower(strings.TrimSpace(getEnv("STENO_CACHE_MODE", "prefix_lock")))
+	cacheMode := strings.ToLower(strings.TrimSpace(getEnvAny([]string{"STENIX_CACHE_MODE", "STENO_CACHE_MODE"}, "prefix_lock")))
 	if cacheMode != "windowed" {
 		cacheMode = "prefix_lock"
 	}
 
 	keepRecent := 3
-	if v := os.Getenv("STENO_KEEP_RECENT"); v != "" {
+	if v := getEnvAny([]string{"STENIX_KEEP_RECENT", "STENO_KEEP_RECENT"}, ""); v != "" {
 		if parsed, err := strconv.Atoi(v); err == nil && parsed >= 1 {
 			keepRecent = parsed
 		}
@@ -57,7 +100,48 @@ func NewOptimizationEngine(folder *StateFolder) *OptimizationEngine {
 		cacheMode:   cacheMode,
 		keepRecent:  keepRecent,
 		safety:      LoadSafetyConfig(),
+		cache:       newResultCache(1024),
 	}
+}
+
+func (e *OptimizationEngine) pruneString(s string) (string, SafetyStats) {
+	if len(s) > maxCacheableBytes || e.cache == nil {
+		out, st := pruneContentStringWithSafety(s, e.safety)
+		st.HistoryFindings = st.Total()
+		return out, st
+	}
+	k := sha256.Sum256([]byte("S\x00" + s))
+	if r, ok := e.cache.get(k); ok {
+		// Seen on an earlier turn: output is identical, report nothing new.
+		return r.out, SafetyStats{HistoryFindings: r.stats.Total()}
+	}
+	out, st := pruneContentStringWithSafety(s, e.safety)
+	e.cache.put(k, pruneResult{out: out, stats: st})
+	st.HistoryFindings = st.Total()
+	return out, st
+}
+
+func (e *OptimizationEngine) pruneJSONObject(m map[string]any) (any, SafetyStats) {
+	if e.cache != nil {
+		if raw, err := json.Marshal(m); err == nil && len(raw) <= maxCacheableBytes {
+			k := sha256.Sum256(append([]byte("J\x00"), raw...))
+			if r, ok := e.cache.get(k); ok {
+				var cachedObj any
+				if json.Unmarshal([]byte(r.out), &cachedObj) == nil {
+					return cachedObj, SafetyStats{HistoryFindings: r.stats.Total()}
+				}
+			}
+			pruned, st := pruneAnyWithSafety(m, e.safety)
+			if outBytes, err := json.Marshal(pruned); err == nil {
+				e.cache.put(k, pruneResult{out: string(outBytes), stats: st})
+			}
+			st.HistoryFindings = st.Total()
+			return pruned, st
+		}
+	}
+	pruned, st := pruneAnyWithSafety(m, e.safety)
+	st.HistoryFindings = st.Total()
+	return pruned, st
 }
 
 func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, OptimizationStats, error) {
@@ -101,11 +185,12 @@ func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, 
 			if !ok {
 				continue
 			}
-			stats.Safety.Merge(pruneMessageToolOutputs(msg, e.safety))
+			stats.Safety.Merge(pruneMessageToolOutputs(msg, e.pruneString))
 		}
 
 		// Stage 3: Cache-friendly, turn-boundary-safe local semantic folding.
-		if e.folder != nil {
+		// Skip folding when untrusted safety findings exist in history so injected text isn't laundered into user summaries.
+		if e.folder != nil && !(e.safety.Mode != SafeModeOff && stats.Safety.HistoryFindings > 0) {
 			foldCtx, cancel := context.WithTimeout(ctx, e.foldTimeout)
 			compacted, didFold := e.folder.FoldHistory(foldCtx, msgs)
 			cancel()
@@ -123,10 +208,13 @@ func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, 
 				continue
 			}
 			if item["type"] == "function_call_output" {
-				if outStr, ok := item["output"].(string); ok {
-					pruned, s := pruneContentStringWithSafety(outStr, e.safety)
+				switch o := item["output"].(type) {
+				case string:
+					pruned, s := e.pruneString(o)
 					item["output"] = pruned
 					stats.Safety.Merge(s)
+				case []any:
+					stats.Safety.Merge(pruneTextBlocks(o, e.pruneString))
 				}
 			}
 		}
@@ -153,9 +241,11 @@ func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, 
 					if respVal, exists := fnResp["response"]; exists {
 						switch typed := respVal.(type) {
 						case map[string]any:
-							fnResp["response"] = pruneAny(typed)
+							p, s := e.pruneJSONObject(typed)
+							fnResp["response"] = p
+							stats.Safety.Merge(s)
 						case string:
-							pruned, s := pruneContentStringWithSafety(typed, e.safety)
+							pruned, s := e.pruneString(typed)
 							fnResp["response"] = pruned
 							stats.Safety.Merge(s)
 						}
@@ -189,17 +279,17 @@ func (e *OptimizationEngine) pruneCutoff(total int) int {
 	return total - e.keepRecent
 }
 
-func pruneMessageToolOutputs(msg map[string]any, cfg SafetyConfig) SafetyStats {
+func pruneMessageToolOutputs(msg map[string]any, prune func(string) (string, SafetyStats)) SafetyStats {
 	var stats SafetyStats
 	role, _ := msg["role"].(string)
 	switch role {
 	case "tool":
 		if content, ok := msg["content"].(string); ok {
-			pruned, s := pruneContentStringWithSafety(content, cfg)
+			pruned, s := prune(content)
 			msg["content"] = pruned
 			stats.Merge(s)
 		} else if blocks, ok := msg["content"].([]any); ok {
-			stats.Merge(pruneTextBlocks(blocks, cfg))
+			stats.Merge(pruneTextBlocks(blocks, prune))
 		}
 	case "user":
 		if blocks, ok := msg["content"].([]any); ok {
@@ -210,11 +300,11 @@ func pruneMessageToolOutputs(msg map[string]any, cfg SafetyConfig) SafetyStats {
 				}
 				switch c := block["content"].(type) {
 				case string:
-					pruned, s := pruneContentStringWithSafety(c, cfg)
+					pruned, s := prune(c)
 					block["content"] = pruned
 					stats.Merge(s)
 				case []any:
-					stats.Merge(pruneTextBlocks(c, cfg))
+					stats.Merge(pruneTextBlocks(c, prune))
 				}
 			}
 		}
@@ -222,16 +312,17 @@ func pruneMessageToolOutputs(msg map[string]any, cfg SafetyConfig) SafetyStats {
 	return stats
 }
 
-func pruneTextBlocks(blocks []any, cfg SafetyConfig) SafetyStats {
+func pruneTextBlocks(blocks []any, prune func(string) (string, SafetyStats)) SafetyStats {
 	var stats SafetyStats
 	for _, b := range blocks {
 		block, ok := b.(map[string]any)
 		if !ok {
 			continue
 		}
-		if block["type"] == "text" {
+		switch block["type"] {
+		case "text", "input_text", "output_text":
 			if txt, ok := block["text"].(string); ok {
-				pruned, s := pruneContentStringWithSafety(txt, cfg)
+				pruned, s := prune(txt)
 				block["text"] = pruned
 				stats.Merge(s)
 			}
@@ -287,6 +378,14 @@ func pruneContentString(s string) string {
 }
 
 func pruneContentStringWithSafety(s string, cfg SafetyConfig) (string, SafetyStats) {
+	out, st := pruneContentInner(s, cfg)
+	if cfg.UntrustedLabel && cfg.Mode != SafeModeOff && strings.TrimSpace(out) != "" {
+		out = wrapUntrustedContent(out)
+	}
+	return out, st
+}
+
+func pruneContentInner(s string, cfg SafetyConfig) (string, SafetyStats) {
 	var stats SafetyStats
 	trimmed := strings.TrimSpace(s)
 	if trimmed == "" {
@@ -297,16 +396,10 @@ func pruneContentStringWithSafety(s string, cfg SafetyConfig) (string, SafetySta
 		(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
 		var parsed any
 		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
-			if b, err := json.Marshal(pruneAny(parsed)); err == nil {
-				out := string(b)
-				if cfg.Mode != SafeModeOff {
-					cleaned, inv, _ := inspectAndSanitizeText(out, cfg.Mode == SafeModeSanitize, false)
-					stats.InvisibleChars += inv
-					if cfg.Mode == SafeModeSanitize && inv > 0 {
-						out = cleaned
-					}
-				}
-				return out, stats
+			pruned, ps := pruneAnyWithSafety(parsed, cfg)
+			stats.Merge(ps)
+			if b, err := json.Marshal(pruned); err == nil {
+				return string(b), stats
 			}
 		}
 	}
@@ -315,32 +408,36 @@ func pruneContentStringWithSafety(s string, cfg SafetyConfig) (string, SafetySta
 		return pruneHTMLWithSafety(trimmed, cfg)
 	}
 
-	out := prunePlainText(trimmed)
-	if cfg.Mode != SafeModeOff {
-		cleaned, inv, _ := inspectAndSanitizeText(out, cfg.Mode == SafeModeSanitize, false)
-		stats.InvisibleChars += inv
-		if cfg.Mode == SafeModeSanitize && inv > 0 {
-			out = cleaned
-		}
-	}
+	out, ts := scanText(prunePlainText(trimmed), cfg)
+	stats.Merge(ts)
 	return out, stats
 }
 
-func looksLikeHTML(s string) bool {
-	if !strings.Contains(s, "<") || !strings.Contains(s, ">") {
-		return false
-	}
-	lower := strings.ToLower(s)
-	markers := []string{
-		"<!doctype html", "<html", "<body", "<div", "<table",
-		"<main", "<section", "<article", "<form", "<ul", "<ol", "<nav", "<header", "<footer",
-	}
-	for _, m := range markers {
-		if strings.Contains(lower, m) {
+var htmlTagRe = regexp.MustCompile(`(?i)<(html|body|div|span|p|a|table|main|section|article|form|ul|ol|li|nav|header|footer|button|input|select|textarea|label|img|h[1-6])\b`)
+
+func looksLikeCode(s string) bool {
+	for _, m := range []string{"className=", "=> {", "export default", "import {", "```", "#include", "func ("} {
+		if strings.Contains(s, m) {
 			return true
 		}
 	}
 	return false
+}
+
+func looksLikeHTML(s string) bool {
+	head := s
+	if len(head) > 2048 {
+		head = head[:2048]
+	}
+	lower := strings.ToLower(head)
+	if strings.Contains(lower, "<!doctype html") || strings.Contains(lower, "<html") {
+		return true
+	}
+	t := strings.TrimSpace(s)
+	if !strings.HasPrefix(t, "<") || looksLikeCode(t) {
+		return false
+	}
+	return len(htmlTagRe.FindAllStringIndex(t, 3)) >= 2
 }
 
 func prunePlainText(s string) string {
@@ -363,6 +460,53 @@ func prunePlainText(s string) string {
 	}
 
 	return strings.Trim(strings.Join(out, "\n"), "\n")
+}
+
+func scanText(s string, cfg SafetyConfig) (string, SafetyStats) {
+	var st SafetyStats
+	if cfg.Mode == SafeModeOff || s == "" {
+		return s, st
+	}
+	cleaned, inv, susp := inspectAndSanitizeText(s, cfg.Mode == SafeModeSanitize, false)
+	st.InvisibleChars += inv
+	st.SuspiciousPhrases += susp
+	if cfg.Mode == SafeModeSanitize {
+		return cleaned, st
+	}
+	return s, st
+}
+
+func pruneAnyWithSafety(v any, cfg SafetyConfig) (any, SafetyStats) {
+	var stats SafetyStats
+	switch val := v.(type) {
+	case map[string]any:
+		clean := make(map[string]any, len(val))
+		for k, item := range val {
+			p, s := pruneAnyWithSafety(item, cfg)
+			stats.Merge(s)
+			if !isEmpty(p) {
+				clean[k] = p
+			}
+		}
+		return clean, stats
+	case []any:
+		clean := make([]any, 0, len(val))
+		for _, item := range val {
+			p, s := pruneAnyWithSafety(item, cfg)
+			stats.Merge(s)
+			if !isEmpty(p) {
+				clean = append(clean, p)
+			}
+		}
+		return clean, stats
+	case string:
+		t := strings.TrimSpace(val)
+		t, s := scanText(t, cfg)
+		stats.Merge(s)
+		return t, stats
+	default:
+		return val, stats
+	}
 }
 
 func pruneAny(v any) any {
@@ -427,7 +571,73 @@ var allowedAttrs = map[string]bool{
 }
 
 var scannableTextAttrs = map[string]bool{
-	"alt": true, "title": true, "aria-label": true, "placeholder": true,
+	"alt": true, "title": true, "aria-label": true, "placeholder": true, "value": true,
+}
+
+// Tags whose start implicitly closes an open element of the listed types.
+var impliedClose = map[string][]string{
+	"li":     {"li"},
+	"p":      {"p"},
+	"dt":     {"dt", "dd"},
+	"dd":     {"dt", "dd"},
+	"option": {"option"},
+	"td":     {"td", "th"},
+	"th":     {"td", "th"},
+	"tr":     {"td", "th", "tr"},
+	"thead":  {"td", "th", "tr", "thead", "tbody", "tfoot"},
+	"tbody":  {"td", "th", "tr", "thead", "tbody", "tfoot"},
+	"tfoot":  {"td", "th", "tr", "thead", "tbody", "tfoot"},
+}
+
+var blockTags = map[string]bool{
+	"div": true, "p": true, "li": true, "ul": true, "ol": true, "tr": true, "table": true,
+	"section": true, "article": true, "main": true, "nav": true, "header": true,
+	"footer": true, "form": true, "h1": true, "h2": true, "h3": true, "h4": true,
+	"h5": true, "h6": true, "br": true,
+}
+
+func isSpaceByte(b byte) bool {
+	return b == ' ' || b == '\n' || b == '\t' || b == '\r'
+}
+
+func escapeText(s string) string {
+	s = strings.ReplaceAll(s, "&", "&amp;")
+	s = strings.ReplaceAll(s, "<", "&lt;")
+	return strings.ReplaceAll(s, ">", "&gt;")
+}
+
+func popImplied(stack []htmlSkipFrame, tag string) []htmlSkipFrame {
+	closers, ok := impliedClose[tag]
+	if !ok {
+		return stack
+	}
+	for len(stack) > 0 {
+		top := stack[len(stack)-1].tag
+		match := false
+		for _, c := range closers {
+			if c == top {
+				match = true
+				break
+			}
+		}
+		if !match {
+			break
+		}
+		stack = stack[:len(stack)-1]
+	}
+	return stack
+}
+
+func isHiddenInput(tag string, attrs []html.Attribute) bool {
+	if tag != "input" {
+		return false
+	}
+	for _, a := range attrs {
+		if a.Key == "type" && strings.EqualFold(strings.TrimSpace(a.Val), "hidden") {
+			return true
+		}
+	}
+	return false
 }
 
 type htmlSkipFrame struct {
@@ -435,34 +645,54 @@ type htmlSkipFrame struct {
 	isHidden bool
 }
 
-func readTagAttrs(tok *html.Tokenizer, hasAttr bool) ([]html.Attribute, bool) {
-	if !hasAttr {
-		return nil, false
+func asciiToLower(b []byte) string {
+	hasUpper := false
+	for _, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			hasUpper = true
+			break
+		}
 	}
-	var attrs []html.Attribute
-	isHidden := false
+	if !hasUpper {
+		return string(b)
+	}
+	buf := make([]byte, len(b))
+	for i, c := range b {
+		if c >= 'A' && c <= 'Z' {
+			buf[i] = c + ('a' - 'A')
+		} else {
+			buf[i] = c
+		}
+	}
+	return string(buf)
+}
+
+func readTagAttrs(tok *html.Tokenizer, hasAttr bool) (attrs []html.Attribute, hidden bool, ariaHidden bool) {
+	if !hasAttr {
+		return nil, false, false
+	}
 	for hasAttr {
 		k, v, more := tok.TagAttr()
-		key := strings.ToLower(string(k))
+		key := asciiToLower(k)
 		val := string(v)
 		attrs = append(attrs, html.Attribute{Key: key, Val: val})
 		switch key {
 		case "hidden":
 			if !strings.EqualFold(strings.TrimSpace(val), "false") {
-				isHidden = true
+				hidden = true
 			}
 		case "aria-hidden":
 			if strings.EqualFold(strings.TrimSpace(val), "true") {
-				isHidden = true
+				ariaHidden = true
 			}
 		case "style":
 			if isHiddenStyle(val) {
-				isHidden = true
+				hidden = true
 			}
 		}
 		hasAttr = more
 	}
-	return attrs, isHidden
+	return attrs, hidden, ariaHidden
 }
 
 func writeFilteredAttrsSlice(out *bytes.Buffer, attrs []html.Attribute, cfg SafetyConfig, stats *SafetyStats) {
@@ -508,6 +738,15 @@ func pruneHTML(raw string) string {
 	return out
 }
 
+func flushPendingSpace(out *bytes.Buffer, pendingSpace *bool) {
+	if *pendingSpace {
+		if b := out.Bytes(); len(b) > 0 && !isSpaceByte(b[len(b)-1]) {
+			out.WriteByte(' ')
+		}
+		*pendingSpace = false
+	}
+}
+
 func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 	tok := html.NewTokenizer(strings.NewReader(raw))
 	var out bytes.Buffer
@@ -515,21 +754,31 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 
 	var stats SafetyStats
 	var skipStack []htmlSkipFrame
+	pendingSpace := false
+	preDepth := 0
 	sanitize := cfg.Mode == SafeModeSanitize
 
 	for {
 		switch tok.Next() {
 		case html.ErrorToken:
-			res := strings.TrimSpace(out.String())
-			if cfg.UntrustedLabel && cfg.Mode != SafeModeOff && res != "" {
-				res = wrapUntrustedContent(res)
+			if sanitize && inHiddenSubtree(skipStack) {
+				fb := cfg
+				fb.Mode = SafeModeFlag // flag-only: nothing is dropped, so no truncation risk
+				res, st := pruneHTMLWithSafety(raw, fb)
+				st.Fallbacks++
+				return res, st
 			}
+			res := strings.TrimSpace(out.String())
 			return res, stats
 
 		case html.StartTagToken:
 			tn, hasAttr := tok.TagName()
-			tag := strings.ToLower(string(tn))
-			attrs, tagHidden := readTagAttrs(tok, hasAttr)
+			tag := asciiToLower(tn)
+			attrs, tagHidden, ariaHidden := readTagAttrs(tok, hasAttr)
+			if ariaHidden && cfg.DropAriaHidden {
+				tagHidden = true
+			}
+			skipStack = popImplied(skipStack, tag)
 
 			if containerSkipTags[tag] {
 				skipStack = append(skipStack, htmlSkipFrame{tag: tag, isHidden: false})
@@ -544,8 +793,9 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 			}
 
 			if cfg.Mode != SafeModeOff && tagHidden {
-				stats.HiddenDropped++
+				stats.HiddenFound++
 				if sanitize {
+					stats.HiddenDropped++
 					if !htmlVoidTags[tag] {
 						skipStack = append(skipStack, htmlSkipFrame{tag: tag, isHidden: true})
 					}
@@ -557,6 +807,22 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 				continue
 			}
 
+			if isHiddenInput(tag, attrs) && sanitize {
+				var scratch bytes.Buffer
+				writeFilteredAttrsSlice(&scratch, attrs, cfg, &stats)
+				continue
+			}
+
+			if blockTags[tag] {
+				pendingSpace = false
+			} else if preDepth == 0 {
+				flushPendingSpace(&out, &pendingSpace)
+			}
+
+			if tag == "pre" || tag == "textarea" {
+				preDepth++
+			}
+
 			out.WriteByte('<')
 			out.WriteString(tag)
 			writeFilteredAttrsSlice(&out, attrs, cfg, &stats)
@@ -564,17 +830,33 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 
 		case html.SelfClosingTagToken:
 			tn, hasAttr := tok.TagName()
-			tag := strings.ToLower(string(tn))
-			attrs, tagHidden := readTagAttrs(tok, hasAttr)
+			tag := asciiToLower(tn)
+			attrs, tagHidden, ariaHidden := readTagAttrs(tok, hasAttr)
+			if ariaHidden && cfg.DropAriaHidden {
+				tagHidden = true
+			}
 
 			if containerSkipTags[tag] || voidSkipTags[tag] || len(skipStack) > 0 {
 				continue
 			}
 			if cfg.Mode != SafeModeOff && tagHidden {
-				stats.HiddenDropped++
+				stats.HiddenFound++
 				if sanitize {
+					stats.HiddenDropped++
 					continue
 				}
+			}
+
+			if isHiddenInput(tag, attrs) && sanitize {
+				var scratch bytes.Buffer
+				writeFilteredAttrsSlice(&scratch, attrs, cfg, &stats)
+				continue
+			}
+
+			if blockTags[tag] {
+				pendingSpace = false
+			} else if preDepth == 0 {
+				flushPendingSpace(&out, &pendingSpace)
 			}
 
 			out.WriteByte('<')
@@ -584,7 +866,7 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 
 		case html.EndTagToken:
 			tn, _ := tok.TagName()
-			tag := strings.ToLower(string(tn))
+			tag := asciiToLower(tn)
 			if len(skipStack) > 0 {
 				// Unwind stack to matching open tag so unclosed tags inside hidden subtrees don't leak.
 				for idx := len(skipStack) - 1; idx >= 0; idx-- {
@@ -598,40 +880,55 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 			if containerSkipTags[tag] || voidSkipTags[tag] {
 				continue
 			}
+			if blockTags[tag] {
+				pendingSpace = false
+			}
+			if (tag == "pre" || tag == "textarea") && preDepth > 0 {
+				preDepth--
+			}
 			out.WriteString("</" + tag + ">")
 
 		case html.CommentToken:
 			if cfg.Mode != SafeModeOff {
 				txt := strings.Join(strings.Fields(string(tok.Text())), " ")
 				if txt != "" {
-					_, inv, susp := inspectAndSanitizeText(txt, false, false)
-					stats.InvisibleChars += inv
-					stats.SuspiciousPhrases += susp
+					_, s := scanText(txt, SafetyConfig{Mode: SafeModeFlag})
+					stats.InvisibleChars += s.InvisibleChars
+					stats.SuspiciousPhrases += s.SuspiciousPhrases
 				}
 			}
 
 		case html.TextToken:
-			txt := strings.Join(strings.Fields(string(tok.Text())), " ")
-			if txt == "" {
-				continue
-			}
+			rawText := string(tok.Text())
 			if len(skipStack) > 0 {
 				if cfg.Mode != SafeModeOff && inHiddenSubtree(skipStack) {
-					_, inv, susp := inspectAndSanitizeText(txt, false, false)
-					stats.InvisibleChars += inv
-					stats.SuspiciousPhrases += susp
+					_, s := scanText(strings.Join(strings.Fields(rawText), " "), SafetyConfig{Mode: SafeModeFlag})
+					stats.InvisibleChars += s.InvisibleChars
+					stats.SuspiciousPhrases += s.SuspiciousPhrases
 				}
 				continue
 			}
-			if cfg.Mode != SafeModeOff {
-				cleaned, inv, susp := inspectAndSanitizeText(txt, sanitize, false)
-				stats.InvisibleChars += inv
-				stats.SuspiciousPhrases += susp
-				if sanitize {
-					txt = cleaned
-				}
+			if preDepth > 0 {
+				txt, s := scanText(rawText, cfg)
+				stats.Merge(s)
+				out.WriteString(escapeText(txt))
+				continue
 			}
-			out.WriteString(txt)
+			txt := strings.Join(strings.Fields(rawText), " ")
+			if txt == "" {
+				if rawText != "" {
+					pendingSpace = true
+				}
+				continue
+			}
+			if isSpaceByte(rawText[0]) {
+				pendingSpace = true
+			}
+			txt, s := scanText(txt, cfg)
+			stats.Merge(s)
+			flushPendingSpace(&out, &pendingSpace)
+			out.WriteString(escapeText(txt))
+			pendingSpace = isSpaceByte(rawText[len(rawText)-1])
 		}
 	}
 }

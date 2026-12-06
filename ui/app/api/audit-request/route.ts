@@ -26,7 +26,7 @@ export async function POST(req: Request) {
       );
     }
 
-    const auditId = `steno_audit_${Date.now().toString(36)}`;
+    const auditId = `stenix_audit_${Date.now().toString(36)}`;
 
     const webhookUrl = process.env.AUDIT_WEBHOOK_URL;
     if (webhookUrl) {

@@ -39,7 +39,7 @@ type providerRoute struct {
 	envKey string
 }
 
-type StenoProxy struct {
+type StenixProxy struct {
 	defaultTarget *url.URL
 	routes        []providerRoute
 	shadowMode    bool
@@ -52,7 +52,7 @@ type StenoProxy struct {
 	reverse       *httputil.ReverseProxy
 }
 
-func NewStenoProxy(upstream string, shadowMode bool, engine *OptimizationEngine, control *ControlPlane) (*StenoProxy, error) {
+func NewStenixProxy(upstream string, shadowMode bool, engine *OptimizationEngine, control *ControlPlane) (*StenixProxy, error) {
 	targetURL, err := url.Parse(upstream)
 	if err != nil {
 		return nil, err
@@ -65,7 +65,7 @@ func NewStenoProxy(upstream string, shadowMode bool, engine *OptimizationEngine,
 		}
 	}
 
-	sp := &StenoProxy{
+	sp := &StenixProxy{
 		defaultTarget: targetURL,
 		shadowMode:    shadowMode,
 		forceKey:      strings.EqualFold(os.Getenv("FORCE_UPSTREAM_KEY"), "true"),
@@ -122,13 +122,13 @@ func NewStenoProxy(upstream string, shadowMode bool, engine *OptimizationEngine,
 		Director:       sp.directRequest,
 		ModifyResponse: sp.inspectResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
-			log.Printf("[steno-proxy] upstream error on %s: %v", r.URL.Path, err)
+			log.Printf("[stenix-proxy] upstream error on %s: %v", r.URL.Path, err)
 			w.Header().Set("Content-Type", "application/json")
 			w.WriteHeader(http.StatusBadGateway)
 			_ = json.NewEncoder(w).Encode(map[string]any{
 				"error": map[string]any{
 					"message": "upstream LLM provider unreachable",
-					"type":    "steno_upstream_error",
+					"type":    "stenix_upstream_error",
 				},
 			})
 		},
@@ -137,7 +137,7 @@ func NewStenoProxy(upstream string, shadowMode bool, engine *OptimizationEngine,
 	return sp, nil
 }
 
-func (sp *StenoProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
+func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
 		case "/healthz":
@@ -152,10 +152,12 @@ func (sp *StenoProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			cacheMode := "prefix_lock"
 			safeMode := SafeModeFlag
 			untrustedLabel := false
+			dropAriaHidden := false
 			if sp.engine != nil {
 				cacheMode = sp.engine.cacheMode
 				safeMode = sp.engine.safety.Mode
 				untrustedLabel = sp.engine.safety.UntrustedLabel
+				dropAriaHidden = sp.engine.safety.DropAriaHidden
 			}
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":             "ready",
@@ -164,6 +166,7 @@ func (sp *StenoProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 				"fold_enabled":       foldEnabled,
 				"safe_mode":          safeMode,
 				"untrusted_label":    untrustedLabel,
+				"drop_aria_hidden":   dropAriaHidden,
 				"step_cache_enabled": sp.stepCache.Enabled(),
 			})
 			return
@@ -178,7 +181,7 @@ func (sp *StenoProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	sp.reverse.ServeHTTP(&sseFlusherWriter{ResponseWriter: w}, r)
 }
 
-func (sp *StenoProxy) resolveTarget(reqPath string) (*url.URL, string, string, string) {
+func (sp *StenixProxy) resolveTarget(reqPath string) (*url.URL, string, string, string) {
 	for _, rt := range sp.routes {
 		if reqPath == rt.prefix || strings.HasPrefix(reqPath, rt.prefix+"/") {
 			stripped := strings.TrimPrefix(reqPath, rt.prefix)
@@ -192,7 +195,7 @@ func (sp *StenoProxy) resolveTarget(reqPath string) (*url.URL, string, string, s
 	return sp.defaultTarget, reqPath, provider, providerEnvKey(provider)
 }
 
-func (sp *StenoProxy) directRequest(req *http.Request) {
+func (sp *StenixProxy) directRequest(req *http.Request) {
 	origPath := req.URL.Path
 	targetURL, forwardedPath, provider, providerKeyEnv := sp.resolveTarget(origPath)
 
@@ -214,7 +217,7 @@ func (sp *StenoProxy) directRequest(req *http.Request) {
 	sp.interceptRequest(req, origPath, provider)
 }
 
-func (sp *StenoProxy) applyAuthHeaders(req *http.Request, targetURL *url.URL, provider string, providerKeyEnv string) {
+func (sp *StenixProxy) applyAuthHeaders(req *http.Request, targetURL *url.URL, provider string, providerKeyEnv string) {
 	masterKey := os.Getenv("UPSTREAM_API_KEY")
 	providerKey := ""
 	if providerKeyEnv != "" {
@@ -257,7 +260,7 @@ func setProviderAuthHeader(req *http.Request, targetURL *url.URL, provider strin
 	}
 }
 
-func (sp *StenoProxy) interceptRequest(req *http.Request, metricPath string, provider string) {
+func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, provider string) {
 	if req.Method != http.MethodPost || req.Body == nil {
 		return
 	}
@@ -276,7 +279,7 @@ func (sp *StenoProxy) interceptRequest(req *http.Request, metricPath string, pro
 
 	// Oversized request: fail-open without buffering the rest in memory.
 	if int64(len(rawBody)) > sp.maxBodyBytes {
-		log.Printf("[steno-proxy] fail-open body exceeds MAX_BODY_BYTES (%d) on %s", sp.maxBodyBytes, metricPath)
+		log.Printf("[stenix-proxy] fail-open body exceeds MAX_BODY_BYTES (%d) on %s", sp.maxBodyBytes, metricPath)
 		req.Body = struct {
 			io.Reader
 			io.Closer
@@ -316,7 +319,7 @@ func (sp *StenoProxy) interceptRequest(req *http.Request, metricPath string, pro
 	select {
 	case res := <-ch:
 		if res.err != nil {
-			log.Printf("[steno-proxy] fail-open parse err on %s: %v", metricPath, res.err)
+			log.Printf("[stenix-proxy] fail-open parse err on %s: %v", metricPath, res.err)
 			finalBody = rawBody
 			recordedStats = OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody)}
 		} else {
@@ -331,7 +334,7 @@ func (sp *StenoProxy) interceptRequest(req *http.Request, metricPath string, pro
 			}
 		}
 	case <-ctx.Done():
-		log.Printf("[steno-proxy] fail-open outer timeout on %s", metricPath)
+		log.Printf("[stenix-proxy] fail-open outer timeout on %s", metricPath)
 		finalBody = rawBody
 		recordedStats = OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody)}
 	}
@@ -380,9 +383,11 @@ func (sp *StenoProxy) interceptRequest(req *http.Request, metricPath string, pro
 			TokensSaved:       recordedStats.ApproxSaved,
 			OverheadMs:        overhead,
 			Folded:            recordedStats.Folded,
+			HiddenFound:       recordedStats.Safety.HiddenFound,
 			HiddenDropped:     recordedStats.Safety.HiddenDropped,
 			InvisibleChars:    recordedStats.Safety.InvisibleChars,
 			SuspiciousPhrases: recordedStats.Safety.SuspiciousPhrases,
+			Fallbacks:         recordedStats.Safety.Fallbacks,
 			RepeatStep:        repeatStep,
 			RepeatSavedUSD:    repeatSavedUSD,
 		})
@@ -393,7 +398,7 @@ func (sp *StenoProxy) interceptRequest(req *http.Request, metricPath string, pro
 	req.Header.Set("Content-Length", strconv.Itoa(len(finalBody)))
 }
 
-func (sp *StenoProxy) inspectResponse(resp *http.Response) error {
+func (sp *StenixProxy) inspectResponse(resp *http.Response) error {
 	if sp.control == nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK {
 		return nil
 	}

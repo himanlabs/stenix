@@ -19,21 +19,21 @@ export function BentoArchitecture() {
   const features = [
     {
       icon: Layers,
-      tag: "steno-cache",
+      tag: "stenix-cache",
       title: "KV-Cache Prefix Locking",
       desc: "Canonicalizes tool schemas (keeping JSON Schema properties intact) and prunes tool results deterministically on arrival so historical turns stay byte-immutable across Anthropic, OpenAI, and Gemini.",
       span: "lg:col-span-7",
     },
     {
       icon: FileCode2,
-      tag: "steno-engine",
+      tag: "stenix-engine",
       title: "Multi-LLM DOM, JSON & Code Pruner",
       desc: "Supports OpenAI Chat/Responses, Anthropic Messages, and Gemini. Strips <script>, <style>, <svg>, and null JSON keys while preserving <input/> controls and code indentation.",
       span: "lg:col-span-5",
     },
     {
       icon: Cpu,
-      tag: "steno-fold",
+      tag: "stenix-fold",
       title: "Chunked Semantic State Folding",
       desc: "Folds stale history in deterministic, tool-pair-safe chunks via local Qwen2.5-1.5B with an in-memory hash cache, preserving strict role alternation and recent verbatim turns.",
       span: "lg:col-span-5",
@@ -47,7 +47,7 @@ export function BentoArchitecture() {
     },
     {
       icon: Activity,
-      tag: "steno-proxy",
+      tag: "stenix-proxy",
       title: "Zero-Buffer SSE Token Streaming",
       desc: "Written in pure Go with FlushInterval: -1 so streaming chunks forward to your users with zero added TTFT latency.",
       span: "lg:col-span-6",
@@ -76,7 +76,7 @@ export function BentoArchitecture() {
           </h2>
           <p className="mt-3 text-zinc-400">
             Unlike naive token-dropping classifiers that corrupt code syntax and break KV caches,
-            Steno uses schema-safe structural rules.
+            Stenix uses schema-safe structural rules.
           </p>
         </div>
 
@@ -112,8 +112,8 @@ export function RoiCalculator() {
 
   const savingsRate = Math.min(0.64, 0.36 + avgTurns[0] * 0.012);
   const grossSaved = Math.round(monthlySpend[0] * savingsRate);
-  const stenoFee = Math.min(2500, Math.round(299 + grossSaved * 0.1));
-  const netProfit = Math.max(0, grossSaved - stenoFee);
+  const stenixFee = Math.min(2500, Math.round(299 + grossSaved * 0.1));
+  const netProfit = Math.max(0, grossSaved - stenixFee);
 
   return (
     <section id="calculator" className="border-b border-white/[0.08] py-24">
@@ -171,7 +171,7 @@ export function RoiCalculator() {
               <p className="mt-2 text-xs text-zinc-400">
                 Gross API reduction of{" "}
                 <span className="text-zinc-200">${grossSaved.toLocaleString()}/mo</span> minus{" "}
-                <span className="text-zinc-200">${stenoFee.toLocaleString()}/mo</span> Steno Pro.
+                <span className="text-zinc-200">${stenixFee.toLocaleString()}/mo</span> Stenix Pro.
               </p>
             </div>
 

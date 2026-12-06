@@ -75,7 +75,7 @@ const PRESETS = {
 Turn 10 (assistant): "Checking compacted state..."
 Turn 11 (user): "Confirm the button ID and order status."
 Turn 12 (user): "Reply in one short sentence."`,
-    pruned: `[STENO COMPACTED STATE SUMMARY]
+    pruned: `[STENIX COMPACTED STATE SUMMARY]
 • Order 9912 status verified as "paid" (SKU-44, qty 1).
 • Checkout DOM inspected; active submit selector is button#pay-now.
 ---
@@ -121,7 +121,7 @@ export function HeroSandbox() {
             <p className="mt-6 max-w-xl text-base leading-relaxed text-zinc-400 sm:text-lg">
               Autonomous agents burn 60–80% of their LLM bill re-sending bloated DOM trees,{" "}
               <code className="font-mono text-sm text-zinc-200">null</code> JSON keys, and broken
-              prompt caches. Steno sits inside your VPC and cuts token spend in{" "}
+              prompt caches. Stenix sits inside your VPC and cuts token spend in{" "}
               <span className="font-medium text-zinc-100">&lt;1 millisecond</span>.
             </p>
 
@@ -202,7 +202,7 @@ export function HeroSandbox() {
                   <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
                   <span className="h-2.5 w-2.5 rounded-full bg-emerald-500/80" />
                   <span className="ml-2 font-mono text-xs text-zinc-400">
-                    steno-engine • live inspector
+                    stenix-engine • live inspector
                   </span>
                 </div>
                 <Badge

@@ -1,4 +1,4 @@
-module steno
+module stenix
 
 go 1.27
 

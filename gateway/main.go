@@ -15,29 +15,29 @@ func main() {
 	proxyPort := getEnv("PORT", "8080")
 	controlPort := getEnv("CONTROL_PORT", "9090")
 	upstream := getEnv("UPSTREAM_URL", "https://openrouter.ai/api")
-	shadowMode := strings.EqualFold(getEnvAny([]string{"STENO_MODE", "SLIVER_MODE"}, "active"), "shadow")
-	foldEnabled := strings.EqualFold(getEnvAny([]string{"STENO_FOLD", "SLIVER_FOLD"}, "true"), "true")
+	shadowMode := strings.EqualFold(getEnvAny([]string{"STENIX_MODE", "STENO_MODE", "SLIVER_MODE"}, "active"), "shadow")
+	foldEnabled := strings.EqualFold(getEnvAny([]string{"STENIX_FOLD", "STENO_FOLD", "SLIVER_FOLD"}, "true"), "true")
 	foldEndpoint := getEnv("FOLD_ENDPOINT", "http://127.0.0.1:9931/v1/chat/completions")
 
-	// 1. Initialize steno-control (SQLite WAL + CORS-enabled stats API + fallback dashboard)
-	control, err := NewControlPlane(getEnvAny([]string{"STENO_DB", "SLIVER_DB"}, "./steno.db"))
+	// 1. Initialize stenix-control (SQLite WAL + CORS-enabled stats API + fallback dashboard)
+	control, err := NewControlPlane(getEnvAny([]string{"STENIX_DB", "STENO_DB", "SLIVER_DB"}, "./stenix.db"))
 	if err != nil {
-		log.Fatalf("failed to init steno-control: %v", err)
+		log.Fatalf("failed to init stenix-control: %v", err)
 	}
 	defer control.Close()
 
-	// 2. Initialize steno-fold (local llama-server sidecar client)
+	// 2. Initialize stenix-fold (local llama-server sidecar client)
 	folder := NewStateFolder(foldEndpoint, foldEnabled)
 
-	// 3. Initialize steno-engine (cache alignment + multi-LLM pruner + folder)
+	// 3. Initialize stenix-engine (cache alignment + multi-LLM pruner + folder)
 	engine := NewOptimizationEngine(folder)
 
-	// 4. Initialize steno-proxy (data plane)
-	proxy, err := NewStenoProxy(upstream, shadowMode, engine, control)
+	// 4. Initialize stenix-proxy (data plane)
+	proxy, err := NewStenixProxy(upstream, shadowMode, engine, control)
 	if err != nil {
-		log.Fatalf("failed to init steno-proxy: %v", err)
+		log.Fatalf("failed to init stenix-proxy: %v", err)
 	}
-	control.SetRuntimeConfig(engine.safety.Mode, engine.safety.UntrustedLabel, proxy.stepCache.Enabled())
+	control.SetRuntimeConfig(engine.safety, proxy.stepCache.Enabled())
 
 	controlSrv := &http.Server{
 		Addr:              ":" + controlPort,
@@ -51,14 +51,14 @@ func main() {
 	}
 
 	go func() {
-		log.Printf("[steno-control] API & dashboard live at http://localhost:%s/dashboard", controlPort)
+		log.Printf("[stenix-control] API & dashboard live at http://localhost:%s/dashboard", controlPort)
 		if err := controlSrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("control server error: %v", err)
 		}
 	}()
 
 	go func() {
-		log.Printf("[steno-proxy] listening on :%s -> %s (shadow=%v, fold=%v, cache_mode=%s, safe=%s, step_cache=%v)", proxyPort, upstream, shadowMode, foldEnabled, engine.cacheMode, engine.safety.Mode, proxy.stepCache.Enabled())
+		log.Printf("[stenix-proxy] listening on :%s -> %s (shadow=%v, fold=%v, cache_mode=%s, safe=%s, step_cache=%v)", proxyPort, upstream, shadowMode, foldEnabled, engine.cacheMode, engine.safety.Mode, proxy.stepCache.Enabled())
 		if err := proxySrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("proxy server error: %v", err)
 		}
@@ -72,7 +72,7 @@ func main() {
 	defer cancel()
 	_ = proxySrv.Shutdown(ctx)
 	_ = controlSrv.Shutdown(ctx)
-	log.Println("Steno shutdown complete")
+	log.Println("Stenix shutdown complete")
 }
 
 func getEnv(key, fallback string) string {

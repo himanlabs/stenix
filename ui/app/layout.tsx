@@ -6,7 +6,7 @@ const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
 const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono" });
 
 export const metadata: Metadata = {
-  title: "Steno — Lossless Shorthand for AI Agents",
+  title: "Stenix — Lossless Shorthand for AI Agents",
   description:
     "Drop-in, self-hosted Go reverse proxy that cuts multi-turn LLM token bills by 40–65% in under 1ms without breaking prompt caches.",
 };
