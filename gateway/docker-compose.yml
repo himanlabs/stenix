@@ -1,0 +1,63 @@
+services:
+  model-init:
+    image: curlimages/curl:8.10.1
+    container_name: steno-model-init
+    user: "0:0"
+    environment:
+      MODEL_URL: ${MODEL_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q5_k_m.gguf}
+      MODEL_FILE: /models/${MODEL_FILENAME:-qwen2.5-1.5b-instruct-q5_k_m.gguf}
+      SKIP_MODEL_DOWNLOAD: ${SKIP_MODEL_DOWNLOAD:-false}
+    volumes:
+      - steno_models:/models
+    entrypoint: ["/bin/sh", "-c"]
+    command:
+      - |
+        if [ "$$SKIP_MODEL_DOWNLOAD" = "true" ] || [ -f "$$MODEL_FILE" ]; then
+          echo "Model already present at $$MODEL_FILE, skipping download."
+          exit 0
+        fi
+        echo "Downloading folding model to $$MODEL_FILE..."
+        curl -fL --retry 3 "$$MODEL_URL" -o "$$MODEL_FILE.tmp" && mv "$$MODEL_FILE.tmp" "$$MODEL_FILE"
+
+  steno:
+    build:
+      context: .
+      dockerfile: Dockerfile
+    image: steno:latest
+    container_name: steno-gateway
+    restart: unless-stopped
+    depends_on:
+      model-init:
+        condition: service_completed_successfully
+    env_file:
+      - .env
+    environment:
+      PORT: "8080"
+      CONTROL_PORT: "9090"
+      STENO_DB: /data/steno.db
+      MODEL_PATH: /models/${MODEL_FILENAME:-qwen2.5-1.5b-instruct-q5_k_m.gguf}
+      FOLD_ENDPOINT: http://127.0.0.1:9931/v1/chat/completions
+    ports:
+      - "${PROXY_BIND_IP:-0.0.0.0}:8080:8080"
+      - "127.0.0.1:9090:9090"
+    volumes:
+      - steno_data:/data
+      - steno_models:/models:ro
+    deploy:
+      resources:
+        limits:
+          cpus: "4.0"
+          memory: 3G
+        reservations:
+          cpus: "1.0"
+          memory: 1.5G
+    networks:
+      - vpc_internal
+
+volumes:
+  steno_data:
+  steno_models:
+
+networks:
+  vpc_internal:
+    driver: bridge
