@@ -5,10 +5,11 @@ import (
 	"strings"
 )
 
-// ModelPricing defines USD cost per 1M input tokens and 1M cached-read input tokens.
+// ModelPricing defines USD cost per 1M input, cached-read, and cache-write tokens.
 type ModelPricing struct {
 	InputPerMillion      float64
 	CachedReadPerMillion float64
+	CacheWritePerMillion float64 // defaults to InputPerMillion when 0
 }
 
 type pricingRule struct {
@@ -19,6 +20,7 @@ type pricingRule struct {
 // Ordered most-specific prefix first.
 var modelPricingRules = []pricingRule{
 	// OpenAI
+	{"gpt-5", ModelPricing{InputPerMillion: 1.25, CachedReadPerMillion: 0.125}},
 	{"gpt-4.1-nano", ModelPricing{InputPerMillion: 0.10, CachedReadPerMillion: 0.025}},
 	{"gpt-4.1-mini", ModelPricing{InputPerMillion: 0.40, CachedReadPerMillion: 0.10}},
 	{"gpt-4.1", ModelPricing{InputPerMillion: 2.00, CachedReadPerMillion: 0.50}},
@@ -31,20 +33,22 @@ var modelPricingRules = []pricingRule{
 	{"o1-mini", ModelPricing{InputPerMillion: 1.10, CachedReadPerMillion: 0.55}},
 	{"o1", ModelPricing{InputPerMillion: 15.00, CachedReadPerMillion: 7.50}},
 
-	// Anthropic (prompt caching read = 10% of base input cost)
-	{"claude-opus-4", ModelPricing{InputPerMillion: 15.00, CachedReadPerMillion: 1.50}},
-	{"claude-3-opus", ModelPricing{InputPerMillion: 15.00, CachedReadPerMillion: 1.50}},
-	{"claude-sonnet-4", ModelPricing{InputPerMillion: 3.00, CachedReadPerMillion: 0.30}},
-	{"claude-3-7-sonnet", ModelPricing{InputPerMillion: 3.00, CachedReadPerMillion: 0.30}},
-	{"claude-3-5-sonnet", ModelPricing{InputPerMillion: 3.00, CachedReadPerMillion: 0.30}},
-	{"claude-3-5-haiku", ModelPricing{InputPerMillion: 0.80, CachedReadPerMillion: 0.08}},
-	{"claude-haiku-4", ModelPricing{InputPerMillion: 0.80, CachedReadPerMillion: 0.08}},
-	{"claude-3-haiku", ModelPricing{InputPerMillion: 0.25, CachedReadPerMillion: 0.03}},
+	// Anthropic (5m cache write = 1.25x input; cache read = 0.05x on 5.5 / 0.1x on 3.x-4.x)
+	{"claude-opus-5", ModelPricing{InputPerMillion: 4.00, CachedReadPerMillion: 0.20, CacheWritePerMillion: 5.00}},
+	{"claude-sonnet-5", ModelPricing{InputPerMillion: 2.00, CachedReadPerMillion: 0.10, CacheWritePerMillion: 2.50}},
+	{"claude-opus-4", ModelPricing{InputPerMillion: 15.00, CachedReadPerMillion: 1.50, CacheWritePerMillion: 18.75}},
+	{"claude-3-opus", ModelPricing{InputPerMillion: 15.00, CachedReadPerMillion: 1.50, CacheWritePerMillion: 18.75}},
+	{"claude-sonnet-4", ModelPricing{InputPerMillion: 3.00, CachedReadPerMillion: 0.30, CacheWritePerMillion: 3.75}},
+	{"claude-3-7-sonnet", ModelPricing{InputPerMillion: 3.00, CachedReadPerMillion: 0.30, CacheWritePerMillion: 3.75}},
+	{"claude-3-5-sonnet", ModelPricing{InputPerMillion: 3.00, CachedReadPerMillion: 0.30, CacheWritePerMillion: 3.75}},
+	{"claude-3-5-haiku", ModelPricing{InputPerMillion: 0.80, CachedReadPerMillion: 0.08, CacheWritePerMillion: 1.00}},
+	{"claude-haiku-4", ModelPricing{InputPerMillion: 0.80, CachedReadPerMillion: 0.08, CacheWritePerMillion: 1.00}},
+	{"claude-3-haiku", ModelPricing{InputPerMillion: 0.25, CachedReadPerMillion: 0.03, CacheWritePerMillion: 0.3125}},
 
-	// Google Gemini
-	{"gemini-2.5-flash-lite", ModelPricing{InputPerMillion: 0.10, CachedReadPerMillion: 0.025}},
-	{"gemini-2.5-flash", ModelPricing{InputPerMillion: 0.30, CachedReadPerMillion: 0.075}},
-	{"gemini-2.5-pro", ModelPricing{InputPerMillion: 1.25, CachedReadPerMillion: 0.31}},
+	// Google Gemini (2.5 context caching read = 90% discount)
+	{"gemini-2.5-flash-lite", ModelPricing{InputPerMillion: 0.10, CachedReadPerMillion: 0.01}},
+	{"gemini-2.5-flash", ModelPricing{InputPerMillion: 0.30, CachedReadPerMillion: 0.03}},
+	{"gemini-2.5-pro", ModelPricing{InputPerMillion: 1.25, CachedReadPerMillion: 0.125}},
 	{"gemini-2.0-flash", ModelPricing{InputPerMillion: 0.10, CachedReadPerMillion: 0.025}},
 	{"gemini-1.5-pro", ModelPricing{InputPerMillion: 1.25, CachedReadPerMillion: 0.3125}},
 	{"gemini-1.5-flash", ModelPricing{InputPerMillion: 0.075, CachedReadPerMillion: 0.01875}},
@@ -84,11 +88,12 @@ func LookupModelPricing(model string) ModelPricing {
 
 // ProviderUsage holds token counts parsed from an upstream LLM response (JSON or SSE).
 type ProviderUsage struct {
-	Model            string
-	PromptTokens     int
-	CachedTokens     int
-	CompletionTokens int
-	ReportedCostUSD  float64
+	Model               string
+	PromptTokens        int
+	CachedTokens        int
+	CacheCreationTokens int
+	CompletionTokens    int
+	ReportedCostUSD     float64
 }
 
 func (u *ProviderUsage) Merge(other ProviderUsage) {
@@ -100,6 +105,9 @@ func (u *ProviderUsage) Merge(other ProviderUsage) {
 	}
 	if other.CachedTokens > u.CachedTokens {
 		u.CachedTokens = other.CachedTokens
+	}
+	if other.CacheCreationTokens > u.CacheCreationTokens {
+		u.CacheCreationTokens = other.CacheCreationTokens
 	}
 	if other.CompletionTokens > u.CompletionTokens {
 		u.CompletionTokens = other.CompletionTokens
@@ -159,7 +167,7 @@ func ParseProviderUsageJSON(data []byte) (ProviderUsage, bool) {
 		}
 	}
 
-	found := out.PromptTokens > 0 || out.CachedTokens > 0 || out.CompletionTokens > 0
+	found := out.PromptTokens > 0 || out.CachedTokens > 0 || out.CacheCreationTokens > 0 || out.CompletionTokens > 0
 	return out, found
 }
 
@@ -190,6 +198,9 @@ func extractUsageMap(u map[string]any, out *ProviderUsage) {
 		}
 		if cacheRead > out.CachedTokens {
 			out.CachedTokens = cacheRead
+		}
+		if cacheCreate > out.CacheCreationTokens {
+			out.CacheCreationTokens = cacheCreate
 		}
 	}
 	if details, ok := u["input_tokens_details"].(map[string]any); ok {
@@ -223,8 +234,8 @@ func intFromMap(m map[string]any, key string) int {
 	return 0
 }
 
-// ComputeCostBreakdown calculates provider-billed input cost, pruning savings, and cache-hit savings.
-func ComputeCostBreakdown(model string, isShadow bool, origBytes, prunedBytes, heuristicTokensSaved, promptTokens, cachedTokens int) (billedUSD, pruningSavedUSD, cacheSavedUSD float64, effectiveTokensSaved int) {
+// ComputeCostBreakdown calculates provider-billed input cost, estimated cache-mix-adjusted pruning savings, and cache-hit savings.
+func ComputeCostBreakdown(model string, isShadow bool, origBytes, prunedBytes, heuristicTokensSaved, promptTokens, cachedTokens, cacheCreationTokens int) (billedUSD, pruningSavedUSD, cacheSavedUSD float64, effectiveTokensSaved int) {
 	pricing := LookupModelPricing(model)
 
 	// Estimate tokens saved from pruning: use real provider promptTokens ratio when available.
@@ -243,20 +254,39 @@ func ComputeCostBreakdown(model string, isShadow bool, origBytes, prunedBytes, h
 		}
 	}
 
-	if effectiveTokensSaved > 0 {
-		pruningSavedUSD = float64(effectiveTokensSaved) / 1_000_000.0 * pricing.InputPerMillion
-	}
-
 	if promptTokens > 0 {
 		c := cachedTokens
 		if c > promptTokens {
 			c = promptTokens
 		}
-		uncached := promptTokens - c
-		billedUSD = (float64(uncached)*pricing.InputPerMillion + float64(c)*pricing.CachedReadPerMillion) / 1_000_000.0
+		cw := cacheCreationTokens
+		if cw > promptTokens-c {
+			cw = promptTokens - c
+		}
+		uncached := promptTokens - c - cw
+
+		writeRate := pricing.CacheWritePerMillion
+		if writeRate <= 0 {
+			writeRate = pricing.InputPerMillion
+		}
+
+		billedUSD = (float64(uncached)*pricing.InputPerMillion +
+			float64(cw)*writeRate +
+			float64(c)*pricing.CachedReadPerMillion) / 1_000_000.0
+
 		if c > 0 && pricing.InputPerMillion > pricing.CachedReadPerMillion {
 			cacheSavedUSD = float64(c) / 1_000_000.0 * (pricing.InputPerMillion - pricing.CachedReadPerMillion)
 		}
+
+		// Price pruned tokens using the observed cache mix (h = cached_tokens / prompt_tokens)
+		// so savings are not overstated when prefix caching already discounts repeated history.
+		if effectiveTokensSaved > 0 {
+			h := float64(c) / float64(promptTokens)
+			blendedRate := pricing.InputPerMillion*(1.0-h) + pricing.CachedReadPerMillion*h
+			pruningSavedUSD = float64(effectiveTokensSaved) / 1_000_000.0 * blendedRate
+		}
+	} else if effectiveTokensSaved > 0 {
+		pruningSavedUSD = float64(effectiveTokensSaved) / 1_000_000.0 * pricing.InputPerMillion
 	}
 
 	return billedUSD, pruningSavedUSD, cacheSavedUSD, effectiveTokensSaved

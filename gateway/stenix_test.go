@@ -434,8 +434,8 @@ func TestModelPricingAndUsageParsingAcrossProviders(t *testing.T) {
 		t.Fatalf("unexpected gemini usage: %+v ok=%v", gemUsage, okGem)
 	}
 
-	// 5. Cost breakdown (ACTIVE mode)
-	billed, pruningSaved, cacheSaved, effSaved := ComputeCostBreakdown("claude-3-7-sonnet", false, 4000, 2000, 500, 1000, 800)
+	// 5. Cost breakdown (ACTIVE mode, honest blended cache-mix rate)
+	billed, pruningSaved, cacheSaved, effSaved := ComputeCostBreakdown("claude-3-7-sonnet", false, 4000, 2000, 500, 1000, 800, 0)
 	if effSaved != 1000 {
 		t.Fatalf("expected scaled effective tokens saved 1000, got %d", effSaved)
 	}
@@ -443,11 +443,23 @@ func TestModelPricingAndUsageParsingAcrossProviders(t *testing.T) {
 	if billed < 0.00083 || billed > 0.00085 {
 		t.Fatalf("unexpected billedUSD: %f", billed)
 	}
-	if pruningSaved < 0.0029 || pruningSaved > 0.0031 {
-		t.Fatalf("unexpected pruningSavedUSD: %f", pruningSaved)
+	// blended rate: 0.2*$3 + 0.8*$0.30 = $0.84/1M -> 1000 tokens = $0.00084
+	if pruningSaved < 0.00083 || pruningSaved > 0.00085 {
+		t.Fatalf("unexpected cache-mix pruningSavedUSD: %f", pruningSaved)
 	}
 	if cacheSaved < 0.00215 || cacheSaved > 0.00217 {
 		t.Fatalf("unexpected cacheSavedUSD: %f", cacheSaved)
+	}
+
+	// 6. Anthropic cache_creation_input_tokens (1.25x write premium) + newer models
+	billedWrite, _, _, _ := ComputeCostBreakdown("claude-sonnet-5", false, 2000, 2000, 0, 1000, 0, 1000)
+	// claude-sonnet-5 cache write = $2.50/1M -> 1000 tokens = $0.0025
+	if billedWrite < 0.00249 || billedWrite > 0.00251 {
+		t.Fatalf("unexpected claude-sonnet-5 cache write billedUSD: %f", billedWrite)
+	}
+	gpt5 := LookupModelPricing("gpt-5")
+	if gpt5.InputPerMillion != 1.25 || gpt5.CachedReadPerMillion != 0.125 {
+		t.Fatalf("unexpected gpt-5 pricing: %+v", gpt5)
 	}
 }
 

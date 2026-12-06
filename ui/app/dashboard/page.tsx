@@ -2,7 +2,16 @@
 
 import { useCallback, useEffect, useState } from "react";
 import Link from "next/link";
-import { ArrowLeft, RefreshCw, Repeat, ShieldAlert, ShieldCheck } from "lucide-react";
+import {
+  Activity,
+  AlertTriangle,
+  ArrowLeft,
+  Download,
+  RefreshCw,
+  Repeat,
+  ShieldAlert,
+  ShieldCheck,
+} from "lucide-react";
 import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
@@ -23,11 +32,13 @@ interface MetricEvent {
   provider?: string;
   model?: string;
   mode: string;
+  task_hash?: string;
   orig_bytes: number;
   pruned_bytes: number;
   tokens_saved: number;
   prompt_tokens?: number;
   cached_tokens?: number;
+  cache_creation_tokens?: number;
   completion_tokens?: number;
   billed_usd?: number;
   pruning_saved_usd?: number;
@@ -41,6 +52,27 @@ interface MetricEvent {
   fallbacks?: number;
   repeat_step?: boolean;
   repeat_saved_usd?: number;
+  cache_breaks?: number;
+  system_drift?: boolean;
+  tools_drift?: boolean;
+  prefix_mutation?: boolean;
+}
+
+interface ArmSummary {
+  arm: string;
+  tasks: number;
+  successes: number;
+  success_rate: number;
+  wilson_lower: number;
+  wilson_upper: number;
+  avg_billed_usd_per_task: number;
+}
+
+interface CanaryReport {
+  canary_pct: number;
+  active: ArmSummary;
+  shadow: ArmSummary;
+  rollback_recommended: boolean;
 }
 
 interface StatsResponse {
@@ -63,10 +95,15 @@ interface StatsResponse {
   total_repeat_steps?: number;
   repeat_step_pct?: number;
   repeat_saved_usd?: number;
+  total_cache_breaks?: number;
+  total_system_drift?: number;
+  total_tools_drift?: number;
+  total_prefix_mutation?: number;
   safe_mode?: string;
   untrusted_label?: boolean;
   drop_aria_hidden?: boolean;
   step_cache_enabled?: boolean;
+  canary?: CanaryReport;
   recent: MetricEvent[] | null;
 }
 
@@ -104,6 +141,8 @@ export default function ControlPlaneDashboard() {
     (stats?.total_hidden_found ?? 0) +
     (stats?.total_invisible_chars ?? 0) +
     (stats?.total_suspicious_phrases ?? 0);
+  const canary = stats?.canary;
+  const hasCanaryData = (canary?.active.tasks ?? 0) > 0 || (canary?.shadow.tasks ?? 0) > 0;
 
   return (
     <div className="min-h-screen bg-[#060608] text-zinc-100">
@@ -143,11 +182,33 @@ export default function ControlPlaneDashboard() {
             )}
           </div>
 
-          <div className="flex items-center gap-4">
+          <div className="flex flex-wrap items-center gap-3">
             <div className="flex items-center gap-2 text-xs text-zinc-400">
               <span>Live Poll (2s)</span>
               <Switch checked={autoRefresh} onCheckedChange={setAutoRefresh} />
             </div>
+            <Button
+              asChild
+              size="sm"
+              variant="outline"
+              className="border-white/10 bg-white/[0.03] text-xs"
+            >
+              <a href={`${CONTROL_URL}/api/report?format=csv`} download>
+                <Download className="mr-1.5 h-3.5 w-3.5" />
+                CSV Report
+              </a>
+            </Button>
+            <Button
+              asChild
+              size="sm"
+              variant="outline"
+              className="border-white/10 bg-white/[0.03] text-xs"
+            >
+              <a href={`${CONTROL_URL}/api/report?format=json`} download>
+                <Download className="mr-1.5 h-3.5 w-3.5" />
+                JSON Report
+              </a>
+            </Button>
             <Button
               size="sm"
               variant="outline"
@@ -163,9 +224,9 @@ export default function ControlPlaneDashboard() {
 
       {/* Main Metrics */}
       <main className="mx-auto max-w-7xl px-6 py-8">
-        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-3">
+        <div className="grid gap-4 sm:grid-cols-2 lg:grid-cols-4">
           <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
-            <div className="font-mono text-xs text-zinc-400">TOTAL TOKENS SAVED</div>
+            <div className="font-mono text-xs text-zinc-400">EST. TOKENS SAVED</div>
             <div className="mt-2 font-mono text-3xl font-semibold text-white tabular-nums">
               {(stats?.total_tokens_saved ?? 0).toLocaleString()}
             </div>
@@ -175,12 +236,12 @@ export default function ControlPlaneDashboard() {
           </Card>
 
           <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
-            <div className="font-mono text-xs text-zinc-400">MODEL-AWARE SAVINGS</div>
+            <div className="font-mono text-xs text-zinc-400">EST. MODEL-AWARE SAVINGS</div>
             <div className="mt-2 font-mono text-3xl font-semibold text-emerald-400 tabular-nums">
-              ${(stats?.est_dollars_saved ?? 0).toFixed(4)}
+              ~${(stats?.est_dollars_saved ?? 0).toFixed(4)}
             </div>
             <div className="mt-1 text-xs text-zinc-500">
-              Pruned ${(stats?.pruning_saved_usd ?? 0).toFixed(4)} • Cache $
+              Pruned ~${(stats?.pruning_saved_usd ?? 0).toFixed(4)} • Cache $
               {(stats?.cache_saved_usd ?? 0).toFixed(4)} • Billed $
               {(stats?.provider_billed_usd ?? 0).toFixed(4)}
             </div>
@@ -198,7 +259,18 @@ export default function ControlPlaneDashboard() {
           </Card>
 
           <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
-            <div className="font-mono text-xs text-zinc-400">WEB SAFETY SCAN (UNIQUE PAGES)</div>
+            <div className="font-mono text-xs text-zinc-400">PAYLOAD CUT & OVERHEAD</div>
+            <div className="mt-2 font-mono text-3xl font-semibold text-white tabular-nums">
+              {(stats?.reduction_pct ?? 0).toFixed(1)}%
+            </div>
+            <div className="mt-1 flex items-center gap-1 text-xs text-emerald-400">
+              <ShieldCheck className="h-3.5 w-3.5" />
+              <span>{(stats?.avg_overhead_ms ?? 0).toFixed(1)} ms avg • Fail-open armed</span>
+            </div>
+          </Card>
+
+          <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
+            <div className="font-mono text-xs text-zinc-400">WEB SAFETY (UNIQUE PAGES)</div>
             <div className="mt-2 flex items-baseline gap-2 font-mono text-3xl font-semibold text-amber-300 tabular-nums">
               <span>{totalSafetyFlags.toLocaleString()}</span>
               <span className="text-sm font-normal text-zinc-400">
@@ -208,35 +280,60 @@ export default function ControlPlaneDashboard() {
             <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-500">
               <ShieldAlert className="h-3.5 w-3.5 text-amber-400" />
               <span>
-                {stats?.total_hidden_found ?? 0} hidden ({stats?.total_hidden_dropped ?? 0} dropped) •{" "}
-                {stats?.total_invisible_chars ?? 0} invisible •{" "}
-                {stats?.total_suspicious_phrases ?? 0} suspicious
+                {stats?.total_hidden_found ?? 0} hid ({stats?.total_hidden_dropped ?? 0} drop) •{" "}
+                {stats?.total_invisible_chars ?? 0} inv • {stats?.total_suspicious_phrases ?? 0}{" "}
+                susp
               </span>
             </div>
           </Card>
 
           <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
-            <div className="font-mono text-xs text-zinc-400">REPEAT-STEP POTENTIAL</div>
+            <div className="font-mono text-xs text-zinc-400">POTENTIAL REPEAT-STEP</div>
             <div className="mt-2 font-mono text-3xl font-semibold text-violet-300 tabular-nums">
               {(stats?.repeat_step_pct ?? 0).toFixed(1)}%
             </div>
             <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-500">
               <Repeat className="h-3.5 w-3.5 text-violet-400" />
               <span>
-                {stats?.total_repeat_steps ?? 0} repeat states • $
-                {(stats?.repeat_saved_usd ?? 0).toFixed(4)} replay potential
+                {stats?.total_repeat_steps ?? 0} repeats • ~$
+                {(stats?.repeat_saved_usd ?? 0).toFixed(4)} potential
               </span>
             </div>
           </Card>
 
           <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
-            <div className="font-mono text-xs text-zinc-400">PAYLOAD CUT & OVERHEAD</div>
-            <div className="mt-2 font-mono text-3xl font-semibold text-white tabular-nums">
-              {(stats?.reduction_pct ?? 0).toFixed(1)}%
+            <div className="font-mono text-xs text-zinc-400">CACHE-BREAK DETECTORS</div>
+            <div className="mt-2 font-mono text-3xl font-semibold text-rose-300 tabular-nums">
+              {(stats?.total_cache_breaks ?? 0).toLocaleString()}
             </div>
-            <div className="mt-1 flex items-center gap-1 text-xs text-emerald-400">
-              <ShieldCheck className="h-3.5 w-3.5" />
-              <span>{(stats?.avg_overhead_ms ?? 0).toFixed(1)} ms avg • Fail-open armed</span>
+            <div className="mt-1 flex items-center gap-1.5 text-xs text-zinc-500">
+              <Activity className="h-3.5 w-3.5 text-rose-400" />
+              <span>
+                sys:{stats?.total_system_drift ?? 0} • tools:{stats?.total_tools_drift ?? 0} •
+                prefix:{stats?.total_prefix_mutation ?? 0}
+              </span>
+            </div>
+          </Card>
+
+          <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
+            <div className="flex items-center justify-between font-mono text-xs text-zinc-400">
+              <span>CANARY TASK SUCCESS</span>
+              {canary?.rollback_recommended && (
+                <span className="inline-flex items-center gap-1 rounded bg-red-500/20 px-1.5 py-0.5 text-[10px] text-red-300">
+                  <AlertTriangle className="h-3 w-3" />
+                  ROLLBACK
+                </span>
+              )}
+            </div>
+            <div className="mt-2 font-mono text-2xl font-semibold text-white tabular-nums">
+              {hasCanaryData
+                ? `${((canary?.active.success_rate ?? 0) * 100).toFixed(0)}% vs ${(
+                    (canary?.shadow.success_rate ?? 0) * 100
+                  ).toFixed(0)}%`
+                : "No outcomes"}
+            </div>
+            <div className="mt-1 text-xs text-zinc-500">
+              Active (n={canary?.active.tasks ?? 0}) • Shadow (n={canary?.shadow.tasks ?? 0})
             </div>
           </Card>
         </div>
@@ -256,9 +353,9 @@ export default function ControlPlaneDashboard() {
                 <TableHead className="font-mono text-xs text-zinc-400">ENDPOINT</TableHead>
                 <TableHead className="font-mono text-xs text-zinc-400">ORIG → PRUNED</TableHead>
                 <TableHead className="font-mono text-xs text-zinc-400">PROMPT (CACHED)</TableHead>
-                <TableHead className="font-mono text-xs text-zinc-400">SAVED</TableHead>
+                <TableHead className="font-mono text-xs text-zinc-400">EST. SAVED</TableHead>
                 <TableHead className="font-mono text-xs text-zinc-400">SAFETY</TableHead>
-                <TableHead className="font-mono text-xs text-zinc-400">REPEAT</TableHead>
+                <TableHead className="font-mono text-xs text-zinc-400">REPEAT / BREAK</TableHead>
                 <TableHead className="font-mono text-xs text-zinc-400">FOLDED</TableHead>
                 <TableHead className="text-right font-mono text-xs text-zinc-400">
                   OVERHEAD
@@ -323,7 +420,7 @@ export default function ControlPlaneDashboard() {
                       </TableCell>
                       <TableCell className="font-mono text-xs font-medium text-emerald-400 tabular-nums">
                         +{r.tokens_saved} tok{" "}
-                        <span className="text-zinc-400">(${savedUsd.toFixed(4)})</span>
+                        <span className="text-zinc-400">(~${savedUsd.toFixed(4)})</span>
                       </TableCell>
                       <TableCell className="font-mono text-xs">
                         {safetyFlags > 0 ? (
@@ -335,10 +432,12 @@ export default function ControlPlaneDashboard() {
                       <TableCell className="font-mono text-xs">
                         {r.repeat_step ? (
                           <span className="text-violet-300">
-                            Yes (${(r.repeat_saved_usd ?? 0).toFixed(4)})
+                            Repeat (~${(r.repeat_saved_usd ?? 0).toFixed(4)})
                           </span>
+                        ) : r.cache_breaks ? (
+                          <span className="text-rose-300">{r.cache_breaks} break</span>
                         ) : (
-                          <span className="text-zinc-500">No</span>
+                          <span className="text-zinc-500">—</span>
                         )}
                       </TableCell>
                       <TableCell className="font-mono text-xs text-zinc-400">

@@ -1,0 +1,384 @@
+--- a/gateway/engine.go	2026-12-06 07:15:18.767092608 +0000
++++ b/gateway/engine.go	2026-12-06 07:15:18.769137230 +0000
+@@ -28,6 +28,26 @@
+ 
+ const maxCacheableBytes = 256 * 1024
+ 
++// marshalNoEscape marshals without Go's default HTML escaping. json.Marshal rewrites < > & as
++// \u003c \u003e \u0026, which can make a pruned HTML payload LARGER than the original on the wire.
++func marshalNoEscape(v any) ([]byte, error) {
++	var buf bytes.Buffer
++	enc := json.NewEncoder(&buf)
++	enc.SetEscapeHTML(false)
++	if err := enc.Encode(v); err != nil {
++		return nil, err
++	}
++	return bytes.TrimRight(buf.Bytes(), "\n"), nil
++}
++
++// unmarshalUseNumber keeps numbers as json.Number so large integers (seeds, ids) are not rounded
++// through float64 when the payload is re-marshaled.
++func unmarshalUseNumber(raw []byte, v any) error {
++	dec := json.NewDecoder(bytes.NewReader(raw))
++	dec.UseNumber()
++	return dec.Decode(v)
++}
++
+ type pruneResult struct {
+ 	out   string
+ 	stats SafetyStats
+@@ -107,40 +127,40 @@
+ func (e *OptimizationEngine) pruneString(s string) (string, SafetyStats) {
+ 	if len(s) > maxCacheableBytes || e.cache == nil {
+ 		out, st := pruneContentStringWithSafety(s, e.safety)
+-		st.HistoryFindings = st.Total()
++		st.HistoryFindings = st.Risky()
+ 		return out, st
+ 	}
+ 	k := sha256.Sum256([]byte("S\x00" + s))
+ 	if r, ok := e.cache.get(k); ok {
+ 		// Seen on an earlier turn: output is identical, report nothing new.
+-		return r.out, SafetyStats{HistoryFindings: r.stats.Total()}
++		return r.out, SafetyStats{HistoryFindings: r.stats.Risky()}
+ 	}
+ 	out, st := pruneContentStringWithSafety(s, e.safety)
+ 	e.cache.put(k, pruneResult{out: out, stats: st})
+-	st.HistoryFindings = st.Total()
++	st.HistoryFindings = st.Risky()
+ 	return out, st
+ }
+ 
+ func (e *OptimizationEngine) pruneJSONObject(m map[string]any) (any, SafetyStats) {
+ 	if e.cache != nil {
+-		if raw, err := json.Marshal(m); err == nil && len(raw) <= maxCacheableBytes {
++		if raw, err := marshalNoEscape(m); err == nil && len(raw) <= maxCacheableBytes {
+ 			k := sha256.Sum256(append([]byte("J\x00"), raw...))
+ 			if r, ok := e.cache.get(k); ok {
+ 				var cachedObj any
+ 				if json.Unmarshal([]byte(r.out), &cachedObj) == nil {
+-					return cachedObj, SafetyStats{HistoryFindings: r.stats.Total()}
++					return cachedObj, SafetyStats{HistoryFindings: r.stats.Risky()}
+ 				}
+ 			}
+ 			pruned, st := pruneAnyWithSafety(m, e.safety)
+-			if outBytes, err := json.Marshal(pruned); err == nil {
++			if outBytes, err := marshalNoEscape(pruned); err == nil {
+ 				e.cache.put(k, pruneResult{out: string(outBytes), stats: st})
+ 			}
+-			st.HistoryFindings = st.Total()
++			st.HistoryFindings = st.Risky()
+ 			return pruned, st
+ 		}
+ 	}
+ 	pruned, st := pruneAnyWithSafety(m, e.safety)
+-	st.HistoryFindings = st.Total()
++	st.HistoryFindings = st.Risky()
+ 	return pruned, st
+ }
+ 
+@@ -148,7 +168,7 @@
+ 	stats := OptimizationStats{OriginalBytes: len(raw), PrunedBytes: len(raw)}
+ 
+ 	var payload map[string]any
+-	if err := json.Unmarshal(raw, &payload); err != nil {
++	if err := unmarshalUseNumber(raw, &payload); err != nil {
+ 		return raw, stats, err
+ 	}
+ 	if m, ok := payload["model"].(string); ok {
+@@ -255,7 +275,7 @@
+ 		}
+ 	}
+ 
+-	out, err := json.Marshal(payload)
++	out, err := marshalNoEscape(payload)
+ 	if err != nil {
+ 		return raw, stats, err
+ 	}
+@@ -398,7 +418,7 @@
+ 		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+ 			pruned, ps := pruneAnyWithSafety(parsed, cfg)
+ 			stats.Merge(ps)
+-			if b, err := json.Marshal(pruned); err == nil {
++			if b, err := marshalNoEscape(pruned); err == nil {
+ 				return string(b), stats
+ 			}
+ 		}
+@@ -703,8 +723,10 @@
+ 			continue
+ 		}
+ 		val := attr.Val
+-		if cfg.Mode != SafeModeOff && scannableTextAttrs[key] && val != "" {
+-			cleaned, inv, susp := inspectAndSanitizeText(val, sanitize, true)
++		if cfg.Mode != SafeModeOff && val != "" {
++			// Every kept attribute is scanned (href, id, name, action... can carry payloads too);
++			// the "unusually long" heuristic applies only to free-text attributes.
++			cleaned, inv, susp := inspectAndSanitizeText(val, sanitize, scannableTextAttrs[key])
+ 			stats.InvisibleChars += inv
+ 			stats.SuspiciousPhrases += susp
+ 			if sanitize {
+@@ -738,6 +760,15 @@
+ 	return out
+ }
+ 
++func lastIndex(stack []string, tag string) int {
++	for i := len(stack) - 1; i >= 0; i-- {
++		if stack[i] == tag {
++			return i
++		}
++	}
++	return -1
++}
++
+ func flushPendingSpace(out *bytes.Buffer, pendingSpace *bool) {
+ 	if *pendingSpace {
+ 		if b := out.Bytes(); len(b) > 0 && !isSpaceByte(b[len(b)-1]) {
+@@ -756,17 +787,17 @@
+ 	var skipStack []htmlSkipFrame
+ 	pendingSpace := false
+ 	preDepth := 0
++	var openTags []string // visible, written, non-void elements (for implicit-close handling)
+ 	sanitize := cfg.Mode == SafeModeSanitize
+ 
+ 	for {
+ 		switch tok.Next() {
+ 		case html.ErrorToken:
+ 			if sanitize && inHiddenSubtree(skipStack) {
+-				fb := cfg
+-				fb.Mode = SafeModeFlag // flag-only: nothing is dropped, so no truncation risk
+-				res, st := pruneHTMLWithSafety(raw, fb)
+-				st.Fallbacks++
+-				return res, st
++				// Unterminated hidden element: fail CLOSED (drop to end of input) instead of re-running
++				// in flag mode, which would forward the hidden payload and let a page defeat sanitize
++				// just by leaving a hidden tag open.
++				stats.Fallbacks++
+ 			}
+ 			res := strings.TrimSpace(out.String())
+ 			return res, stats
+@@ -827,6 +858,9 @@
+ 			out.WriteString(tag)
+ 			writeFilteredAttrsSlice(&out, attrs, cfg, &stats)
+ 			out.WriteByte('>')
++			if !htmlVoidTags[tag] {
++				openTags = append(openTags, tag)
++			}
+ 
+ 		case html.SelfClosingTagToken:
+ 			tn, hasAttr := tok.TagName()
+@@ -869,13 +903,26 @@
+ 			tag := asciiToLower(tn)
+ 			if len(skipStack) > 0 {
+ 				// Unwind stack to matching open tag so unclosed tags inside hidden subtrees don't leak.
++				matched := false
+ 				for idx := len(skipStack) - 1; idx >= 0; idx-- {
+ 					if skipStack[idx].tag == tag {
+ 						skipStack = skipStack[:idx]
++						matched = true
+ 						break
+ 					}
+ 				}
+-				continue
++				if matched {
++					continue
++				}
++				// No matching frame: if the tag closes a VISIBLE ancestor, a browser would also end the
++				// hidden subtree here (implicit close). Do the same, then handle the end tag normally.
++				if lastIndex(openTags, tag) < 0 {
++					continue
++				}
++				skipStack = skipStack[:0]
++			}
++			if i := lastIndex(openTags, tag); i >= 0 {
++				openTags = openTags[:i]
+ 			}
+ 			if containerSkipTags[tag] || voidSkipTags[tag] {
+ 				continue
+--- a/gateway/safety.go	2026-12-06 07:15:18.768161377 +0000
++++ b/gateway/safety.go	2026-12-06 07:15:18.770094190 +0000
+@@ -4,7 +4,6 @@
+ 	"regexp"
+ 	"strconv"
+ 	"strings"
+-	"unicode"
+ )
+ 
+ const (
+@@ -30,6 +29,12 @@
+ 	return s.HiddenFound + s.InvisibleChars + s.SuspiciousPhrases
+ }
+ 
++// Risky counts only signals that indicate possible injection (not ordinary hidden UI such as
++// modals or menus, which exist on most real pages). Use it for decisions such as skipping folding.
++func (s SafetyStats) Risky() int {
++	return s.InvisibleChars + s.SuspiciousPhrases
++}
++
+ func (s *SafetyStats) Merge(other SafetyStats) {
+ 	s.HiddenFound += other.HiddenFound
+ 	s.HiddenDropped += other.HiddenDropped
+@@ -88,7 +93,7 @@
+ 	if strings.TrimSpace(style) == "" {
+ 		return false
+ 	}
+-	var posFixedOrAbs, offscreenCoord, zeroW, zeroH, overflowHidden bool
++	var posFixedOrAbs, offscreenCoord, zeroW, zeroH, zeroMaxH, overflowHidden bool
+ 	decls := strings.Split(style, ";")
+ 	for _, decl := range decls {
+ 		colon := strings.IndexByte(decl, ':')
+@@ -139,6 +144,18 @@
+ 			if isLargeNegativePx(val) {
+ 				offscreenCoord = true
+ 			}
++		case "color":
++			if val == "transparent" || val == "rgba(0,0,0,0)" || val == "rgba(0, 0, 0, 0)" {
++				return true
++			}
++		case "transform":
++			if strings.HasPrefix(strings.ReplaceAll(val, " ", ""), "scale(0") {
++				return true
++			}
++		case "max-height":
++			if isZeroCSSUnit(val) {
++				zeroMaxH = true
++			}
+ 		case "width":
+ 			if isZeroCSSUnit(val) {
+ 				zeroW = true
+@@ -156,7 +173,7 @@
+ 	if posFixedOrAbs && offscreenCoord {
+ 		return true
+ 	}
+-	if zeroW && zeroH && overflowHidden {
++	if (zeroW || zeroH || zeroMaxH) && overflowHidden {
+ 		return true
+ 	}
+ 	return false
+@@ -202,41 +219,59 @@
+ 	return false
+ }
+ 
+-// inspectAndSanitizeText scans text for invisible Unicode characters and suspicious injection phrases.
+-// When sanitize is true, invisible characters are removed and suspicious phrases are neutralized.
+-func inspectAndSanitizeText(s string, sanitize bool, isAttr bool) (string, int, int) {
+-	if s == "" {
+-		return s, 0, 0
+-	}
++var phraseRe = buildPhraseRe(suspiciousInjectionPhrases)
+ 
+-	invisibleCount := 0
+-	var b strings.Builder
+-	if sanitize {
+-		b.Grow(len(s))
++// buildPhraseRe compiles all phrases into one case-insensitive regex that tolerates any run of
++// whitespace between words. Matching with a regex (instead of strings.ToLower + Index) avoids
++// byte-offset drift on runes whose lowercase form has a different UTF-8 length (e.g. U+0130).
++func buildPhraseRe(phrases []string) *regexp.Regexp {
++	alts := make([]string, 0, len(phrases))
++	for _, p := range phrases {
++		words := strings.Fields(p)
++		for i, w := range words {
++			words[i] = regexp.QuoteMeta(w)
++		}
++		alts = append(alts, strings.Join(words, `\s+`))
+ 	}
++	return regexp.MustCompile(`(?i)(?:` + strings.Join(alts, "|") + `)`)
++}
++
++func stripInvisible(s string) (string, int) {
++	n := 0
+ 	for _, r := range s {
+ 		if isInvisibleRune(r) {
+-			invisibleCount++
+-			continue
++			n++
+ 		}
+-		if sanitize {
++	}
++	if n == 0 {
++		return s, 0
++	}
++	var b strings.Builder
++	b.Grow(len(s))
++	for _, r := range s {
++		if !isInvisibleRune(r) {
+ 			b.WriteRune(r)
+ 		}
+ 	}
++	return b.String(), n
++}
+ 
+-	out := s
+-	if sanitize && invisibleCount > 0 {
+-		out = b.String()
++// inspectAndSanitizeText scans text for invisible Unicode characters and suspicious injection phrases.
++// Phrase matching always runs on a copy with invisible characters removed, so zero-width characters
++// cannot be used to split a phrase in flag mode. When sanitize is true, invisible characters are
++// removed and suspicious phrases are neutralized.
++func inspectAndSanitizeText(s string, sanitize bool, isAttr bool) (string, int, int) {
++	if s == "" {
++		return s, 0, 0
+ 	}
++	stripped, invisibleCount := stripInvisible(s)
+ 
+-	// Normalize runs of whitespace when checking phrase matches so split spacing doesn't evade detection.
+-	lowerCollapsed := normalizeForPhraseScan(out)
+-	phraseHits := 0
+-	for _, phrase := range suspiciousInjectionPhrases {
+-		if strings.Contains(lowerCollapsed, phrase) {
+-			phraseHits++
+-		}
++	out := s
++	if sanitize {
++		out = stripped
+ 	}
++
++	phraseHits := len(phraseRe.FindAllStringIndex(stripped, -1))
+ 	if isAttr && len(out) > maxSafeAttrLen && phraseHits == 0 {
+ 		// Flag unusually long kept attributes (e.g., hidden prompt stuffed inside alt/aria-label).
+ 		phraseHits++
+@@ -245,44 +280,14 @@
+ 	if sanitize && phraseHits > 0 {
+ 		out = neutralizeSuspiciousText(out, isAttr)
+ 	}
+-
+ 	return out, invisibleCount, phraseHits
+ }
+ 
+-func normalizeForPhraseScan(s string) string {
+-	var b strings.Builder
+-	b.Grow(len(s))
+-	lastSpace := false
+-	for _, r := range s {
+-		if unicode.IsSpace(r) {
+-			if !lastSpace {
+-				b.WriteByte(' ')
+-				lastSpace = true
+-			}
+-			continue
+-		}
+-		lastSpace = false
+-		b.WriteRune(unicode.ToLower(r))
+-	}
+-	return b.String()
+-}
+-
+ func neutralizeSuspiciousText(s string, isAttr bool) string {
+ 	if isAttr && len(s) > maxSafeAttrLen {
+ 		return "[stenix:filtered-attribute]"
+ 	}
+-	out := s
+-	lower := strings.ToLower(out)
+-	for _, phrase := range suspiciousInjectionPhrases {
+-		for {
+-			idx := strings.Index(lower, phrase)
+-			if idx < 0 {
+-				break
+-			}
+-			out = out[:idx] + "[stenix:filtered]" + out[idx+len(phrase):]
+-			lower = strings.ToLower(out)
+-		}
+-	}
++	out := phraseRe.ReplaceAllString(s, "[stenix:filtered]")
+ 	if isAttr && out == s {
+ 		return "[stenix:filtered-attribute]"
+ 	}

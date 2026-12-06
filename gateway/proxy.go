@@ -3,8 +3,12 @@ package main
 import (
 	"bytes"
 	"context"
+	"crypto/sha256"
+	"crypto/subtle"
+	"encoding/hex"
 	"encoding/json"
 	"fmt"
+	"hash/fnv"
 	"io"
 	"log"
 	"net"
@@ -43,10 +47,13 @@ type StenixProxy struct {
 	defaultTarget *url.URL
 	routes        []providerRoute
 	shadowMode    bool
+	canaryPct     int
+	gatewayKey    string
 	forceKey      bool
 	maxBodyBytes  int64
 	reqCounter    atomic.Uint64
 	engine        *OptimizationEngine
+	optimizeFn    func(context.Context, []byte) ([]byte, OptimizationStats, error)
 	control       *ControlPlane
 	stepCache     *StepCache
 	reverse       *httputil.ReverseProxy
@@ -65,12 +72,25 @@ func NewStenixProxy(upstream string, shadowMode bool, engine *OptimizationEngine
 		}
 	}
 
+	canaryPct := getEnvInt("STENIX_CANARY_PCT", 0, 0)
+	if canaryPct > 100 {
+		canaryPct = 100
+	}
+
+	var optFn func(context.Context, []byte) ([]byte, OptimizationStats, error)
+	if engine != nil {
+		optFn = engine.Optimize
+	}
+
 	sp := &StenixProxy{
 		defaultTarget: targetURL,
 		shadowMode:    shadowMode,
+		canaryPct:     canaryPct,
+		gatewayKey:    strings.TrimSpace(os.Getenv("STENIX_GATEWAY_KEY")),
 		forceKey:      strings.EqualFold(os.Getenv("FORCE_UPSTREAM_KEY"), "true"),
 		maxBodyBytes:  maxBody,
 		engine:        engine,
+		optimizeFn:    optFn,
 		control:       control,
 		stepCache:     NewStepCache(),
 	}
@@ -137,6 +157,14 @@ func NewStenixProxy(upstream string, shadowMode bool, engine *OptimizationEngine
 	return sp, nil
 }
 
+func (sp *StenixProxy) authorized(r *http.Request) bool {
+	if sp.gatewayKey == "" {
+		return true
+	}
+	got := r.Header.Get("X-Stenix-Key")
+	return subtle.ConstantTimeCompare([]byte(got), []byte(sp.gatewayKey)) == 1
+}
+
 func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	if r.Method == http.MethodGet {
 		switch r.URL.Path {
@@ -162,6 +190,8 @@ func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{
 				"status":             "ready",
 				"mode":               mode,
+				"canary_pct":         sp.canaryPct,
+				"auth_required":      sp.gatewayKey != "",
 				"cache_mode":         cacheMode,
 				"fold_enabled":       foldEnabled,
 				"safe_mode":          safeMode,
@@ -171,6 +201,11 @@ func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			})
 			return
 		}
+	}
+
+	if !sp.authorized(r) {
+		writeJSON(w, http.StatusUnauthorized, map[string]any{"error": "unauthorized"})
+		return
 	}
 
 	seq := sp.reqCounter.Add(1)
@@ -197,6 +232,14 @@ func (sp *StenixProxy) resolveTarget(reqPath string) (*url.URL, string, string, 
 
 func (sp *StenixProxy) directRequest(req *http.Request) {
 	origPath := req.URL.Path
+	sessionKey := deriveSessionKey(req)
+	taskID := strings.TrimSpace(req.Header.Get("X-Stenix-Task"))
+
+	// Strip internal Stenix routing/control headers before forwarding upstream.
+	req.Header.Del("X-Stenix-Key")
+	req.Header.Del("X-Stenix-Session")
+	req.Header.Del("X-Stenix-Task")
+
 	targetURL, forwardedPath, provider, providerKeyEnv := sp.resolveTarget(origPath)
 
 	joinedPath := joinTargetPath(targetURL.Path, forwardedPath)
@@ -214,7 +257,24 @@ func (sp *StenixProxy) directRequest(req *http.Request) {
 	req.Header.Del("Accept-Encoding")
 
 	sp.applyAuthHeaders(req, targetURL, provider, providerKeyEnv)
-	sp.interceptRequest(req, origPath, provider)
+	sp.interceptRequest(req, origPath, provider, sessionKey, taskID)
+}
+
+func deriveSessionKey(req *http.Request) string {
+	if s := strings.TrimSpace(req.Header.Get("X-Stenix-Session")); s != "" {
+		return "sess:" + shortSHA256(s)
+	}
+	for _, hdr := range []string{"Authorization", "x-api-key", "x-goog-api-key"} {
+		if v := strings.TrimSpace(req.Header.Get(hdr)); v != "" {
+			return "key:" + shortSHA256(v)
+		}
+	}
+	return "default"
+}
+
+func shortSHA256(s string) string {
+	sum := sha256.Sum256([]byte(s))
+	return hex.EncodeToString(sum[:8])
 }
 
 func (sp *StenixProxy) applyAuthHeaders(req *http.Request, targetURL *url.URL, provider string, providerKeyEnv string) {
@@ -260,7 +320,7 @@ func setProviderAuthHeader(req *http.Request, targetURL *url.URL, provider strin
 	}
 }
 
-func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, provider string) {
+func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, provider string, sessionKey string, taskID string) {
 	if req.Method != http.MethodPost || req.Body == nil {
 		return
 	}
@@ -291,8 +351,28 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 	}
 	_ = req.Body.Close()
 
+	// Canary arm assignment per task (every step of a task stays in the same arm).
+	active := !sp.shadowMode
+	taskHash := ""
+	if taskID != "" {
+		taskHash = shortSHA256(taskID)
+		if sp.canaryPct > 0 {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(taskID))
+			active = int(h.Sum32()%100) < sp.canaryPct
+		}
+	}
+	mode := "SHADOW"
+	if active {
+		mode = "ACTIVE"
+	}
+
 	start := time.Now()
-	outerTimeout := sp.engine.foldTimeout + 300*time.Millisecond
+	foldTimeout := 1500 * time.Millisecond
+	if sp.engine != nil {
+		foldTimeout = sp.engine.foldTimeout
+	}
+	outerTimeout := foldTimeout + 300*time.Millisecond
 	ctx, cancel := context.WithTimeout(req.Context(), outerTimeout)
 	defer cancel()
 
@@ -302,15 +382,24 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 		err   error
 	}
 	ch := make(chan result, 1)
+	optFn := sp.optimizeFn
+	if optFn == nil && sp.engine != nil {
+		optFn = sp.engine.Optimize
+	}
 	go func() {
-		b, st, e := sp.engine.Optimize(ctx, rawBody)
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[stenix-proxy] recovered panic in Optimize: %v", r)
+				ch <- result{err: fmt.Errorf("panic: %v", r)}
+			}
+		}()
+		if optFn == nil {
+			ch <- result{body: rawBody, stats: OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody), Bypassed: true}}
+			return
+		}
+		b, st, e := optFn(ctx, rawBody)
 		ch <- result{body: b, stats: st, err: e}
 	}()
-
-	mode := "ACTIVE"
-	if sp.shadowMode {
-		mode = "SHADOW"
-	}
 
 	var finalBody []byte
 	var hashBody []byte
@@ -327,7 +416,7 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 			if !res.stats.Bypassed {
 				hashBody = res.body
 			}
-			if sp.shadowMode || res.stats.Bypassed {
+			if !active || res.stats.Bypassed {
 				finalBody = rawBody
 			} else {
 				finalBody = res.body
@@ -346,11 +435,12 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 
 	repeatStep := false
 	repeatSavedUSD := 0.0
+	var breaks CacheBreakInfo
 	if !recordedStats.Bypassed && len(hashBody) > 0 && sp.stepCache != nil {
-		repeatStep, _ = sp.stepCache.CheckAndRecord(provider, modelName, hashBody)
+		repeatStep, _, breaks = sp.stepCache.InspectRequest(sessionKey, provider, modelName, hashBody)
 		if repeatStep {
 			basisBytes := recordedStats.PrunedBytes
-			if sp.shadowMode || basisBytes <= 0 {
+			if !active || basisBytes <= 0 {
 				basisBytes = recordedStats.OriginalBytes
 			}
 			estTok := basisBytes / 4
@@ -378,6 +468,7 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 			Provider:          provider,
 			Model:             modelName,
 			Mode:              mode,
+			TaskHash:          taskHash,
 			OrigBytes:         recordedStats.OriginalBytes,
 			PrunedBytes:       recordedStats.PrunedBytes,
 			TokensSaved:       recordedStats.ApproxSaved,
@@ -390,6 +481,10 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 			Fallbacks:         recordedStats.Safety.Fallbacks,
 			RepeatStep:        repeatStep,
 			RepeatSavedUSD:    repeatSavedUSD,
+			CacheBreaks:       breaks.Count,
+			SystemDrift:       breaks.SystemDrift,
+			ToolsDrift:        breaks.ToolsDrift,
+			PrefixMutation:    breaks.PrefixMutation,
 		})
 	}
 
@@ -502,14 +597,15 @@ func (u *usageTapReadCloser) Close() error {
 			}
 		}
 
-		if u.usage.PromptTokens > 0 || u.usage.CachedTokens > 0 || u.usage.CompletionTokens > 0 || u.usage.Model != "" {
+		if u.usage.PromptTokens > 0 || u.usage.CachedTokens > 0 || u.usage.CacheCreationTokens > 0 || u.usage.CompletionTokens > 0 || u.usage.Model != "" {
 			u.control.RecordUsage(UsageUpdate{
-				RequestID:        u.reqID,
-				Model:            u.usage.Model,
-				PromptTokens:     u.usage.PromptTokens,
-				CachedTokens:     u.usage.CachedTokens,
-				CompletionTokens: u.usage.CompletionTokens,
-				ReportedCostUSD:  u.usage.ReportedCostUSD,
+				RequestID:           u.reqID,
+				Model:               u.usage.Model,
+				PromptTokens:        u.usage.PromptTokens,
+				CachedTokens:        u.usage.CachedTokens,
+				CacheCreationTokens: u.usage.CacheCreationTokens,
+				CompletionTokens:    u.usage.CompletionTokens,
+				ReportedCostUSD:     u.usage.ReportedCostUSD,
 			})
 		}
 	})

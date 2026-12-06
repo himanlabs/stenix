@@ -15,12 +15,12 @@ func main() {
 	proxyPort := getEnv("PORT", "8080")
 	controlPort := getEnv("CONTROL_PORT", "9090")
 	upstream := getEnv("UPSTREAM_URL", "https://openrouter.ai/api")
-	shadowMode := strings.EqualFold(getEnvAny([]string{"STENIX_MODE", "STENO_MODE", "SLIVER_MODE"}, "active"), "shadow")
-	foldEnabled := strings.EqualFold(getEnvAny([]string{"STENIX_FOLD", "STENO_FOLD", "SLIVER_FOLD"}, "true"), "true")
+	shadowMode := strings.EqualFold(getEnvAny([]string{"STENIX_MODE", "STENO_MODE"}, "shadow"), "shadow")
+	foldEnabled := strings.EqualFold(getEnvAny([]string{"STENIX_FOLD", "STENO_FOLD"}, "false"), "true")
 	foldEndpoint := getEnv("FOLD_ENDPOINT", "http://127.0.0.1:9931/v1/chat/completions")
 
-	// 1. Initialize stenix-control (SQLite WAL + CORS-enabled stats API + fallback dashboard)
-	control, err := NewControlPlane(getEnvAny([]string{"STENIX_DB", "STENO_DB", "SLIVER_DB"}, "./stenix.db"))
+	// 1. Initialize stenix-control (SQLite WAL + CORS-restricted stats API + fallback dashboard)
+	control, err := NewControlPlane(getEnvAny([]string{"STENIX_DB", "STENO_DB"}, "./stenix.db"))
 	if err != nil {
 		log.Fatalf("failed to init stenix-control: %v", err)
 	}
@@ -29,7 +29,7 @@ func main() {
 	// 2. Initialize stenix-fold (local llama-server sidecar client)
 	folder := NewStateFolder(foldEndpoint, foldEnabled)
 
-	// 3. Initialize stenix-engine (cache alignment + multi-LLM pruner + folder)
+	// 3. Initialize stenix-engine (cache alignment + multi-LLM pruner + safety + folder)
 	engine := NewOptimizationEngine(folder)
 
 	// 4. Initialize stenix-proxy (data plane)
@@ -38,6 +38,10 @@ func main() {
 		log.Fatalf("failed to init stenix-proxy: %v", err)
 	}
 	control.SetRuntimeConfig(engine.safety, proxy.stepCache.Enabled())
+	control.SetStepCacheReset(proxy.stepCache.Reset)
+	control.SetCanaryPct(proxy.canaryPct)
+
+	warnIfOpenRelay(proxy.gatewayKey)
 
 	controlSrv := &http.Server{
 		Addr:              ":" + controlPort,
@@ -58,7 +62,8 @@ func main() {
 	}()
 
 	go func() {
-		log.Printf("[stenix-proxy] listening on :%s -> %s (shadow=%v, fold=%v, cache_mode=%s, safe=%s, step_cache=%v)", proxyPort, upstream, shadowMode, foldEnabled, engine.cacheMode, engine.safety.Mode, proxy.stepCache.Enabled())
+		log.Printf("[stenix-proxy] listening on :%s -> %s (shadow=%v, canary=%d%%, fold=%v, cache_mode=%s, safe=%s, step_cache=%v, auth=%v)",
+			proxyPort, upstream, shadowMode, proxy.canaryPct, foldEnabled, engine.cacheMode, engine.safety.Mode, proxy.stepCache.Enabled(), proxy.gatewayKey != "")
 		if err := proxySrv.ListenAndServe(); err != nil && err != http.ErrServerClosed {
 			log.Fatalf("proxy server error: %v", err)
 		}
@@ -73,6 +78,22 @@ func main() {
 	_ = proxySrv.Shutdown(ctx)
 	_ = controlSrv.Shutdown(ctx)
 	log.Println("Stenix shutdown complete")
+}
+
+func warnIfOpenRelay(gatewayKey string) {
+	if gatewayKey != "" {
+		return
+	}
+	bindIP := strings.TrimSpace(getEnv("PROXY_BIND_IP", "127.0.0.1"))
+	if bindIP == "127.0.0.1" || bindIP == "localhost" || bindIP == "::1" {
+		return
+	}
+	for _, k := range []string{"UPSTREAM_API_KEY", "OPENAI_API_KEY", "ANTHROPIC_API_KEY", "GEMINI_API_KEY", "OPENROUTER_API_KEY"} {
+		if os.Getenv(k) != "" {
+			log.Printf("[stenix-proxy] WARNING: %s is set on non-loopback PROXY_BIND_IP=%s without STENIX_GATEWAY_KEY! Set STENIX_GATEWAY_KEY or bind PROXY_BIND_IP=127.0.0.1.", k, bindIP)
+			return
+		}
+	}
 }
 
 func getEnv(key, fallback string) string {

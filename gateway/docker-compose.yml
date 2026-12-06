@@ -6,7 +6,7 @@ services:
     environment:
       MODEL_URL: ${MODEL_URL:-https://huggingface.co/Qwen/Qwen2.5-1.5B-Instruct-GGUF/resolve/main/qwen2.5-1.5b-instruct-q5_k_m.gguf}
       MODEL_FILE: /models/${MODEL_FILENAME:-qwen2.5-1.5b-instruct-q5_k_m.gguf}
-      SKIP_MODEL_DOWNLOAD: ${SKIP_MODEL_DOWNLOAD:-false}
+      SKIP_MODEL_DOWNLOAD: ${SKIP_MODEL_DOWNLOAD:-true}
     volumes:
       - stenix_models:/models
     entrypoint: ["/bin/sh", "-c"]
@@ -38,7 +38,7 @@ services:
       MODEL_PATH: /models/${MODEL_FILENAME:-qwen2.5-1.5b-instruct-q5_k_m.gguf}
       FOLD_ENDPOINT: http://127.0.0.1:9931/v1/chat/completions
     ports:
-      - "${PROXY_BIND_IP:-0.0.0.0}:8080:8080"
+      - "${PROXY_BIND_IP:-127.0.0.1}:8080:8080"
       - "127.0.0.1:9090:9090"
     volumes:
       - stenix_data:/data

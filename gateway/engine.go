@@ -26,7 +26,30 @@ type OptimizationStats struct {
 	Safety        SafetyStats
 }
 
-const maxCacheableBytes = 256 * 1024
+const (
+	maxCacheableBytes    = 256 * 1024
+	defaultResultCacheMB = 32 * 1024 * 1024
+)
+
+// marshalNoEscape marshals without Go's default HTML escaping. json.Marshal rewrites < > & as
+// \u003c \u003e \u0026, which can make a pruned HTML payload LARGER than the original on the wire.
+func marshalNoEscape(v any) ([]byte, error) {
+	var buf bytes.Buffer
+	enc := json.NewEncoder(&buf)
+	enc.SetEscapeHTML(false)
+	if err := enc.Encode(v); err != nil {
+		return nil, err
+	}
+	return bytes.TrimRight(buf.Bytes(), "\n"), nil
+}
+
+// unmarshalUseNumber keeps numbers as json.Number so large integers (seeds, ids) are not rounded
+// through float64 when the payload is re-marshaled.
+func unmarshalUseNumber(raw []byte, v any) error {
+	dec := json.NewDecoder(bytes.NewReader(raw))
+	dec.UseNumber()
+	return dec.Decode(v)
+}
 
 type pruneResult struct {
 	out   string
@@ -34,14 +57,24 @@ type pruneResult struct {
 }
 
 type resultCache struct {
-	mu    sync.Mutex
-	m     map[[32]byte]pruneResult
-	order [][32]byte
-	max   int
+	mu       sync.Mutex
+	m        map[[32]byte]pruneResult
+	order    [][32]byte
+	max      int
+	maxBytes int
+	curBytes int
 }
 
 func newResultCache(max int) *resultCache {
-	return &resultCache{m: make(map[[32]byte]pruneResult), max: max}
+	return newBoundedResultCache(max, defaultResultCacheMB)
+}
+
+func newBoundedResultCache(maxEntries int, maxBytes int) *resultCache {
+	return &resultCache{
+		m:        make(map[[32]byte]pruneResult),
+		max:      maxEntries,
+		maxBytes: maxBytes,
+	}
 }
 
 func (c *resultCache) get(k [32]byte) (pruneResult, bool) {
@@ -57,11 +90,20 @@ func (c *resultCache) put(k [32]byte, r pruneResult) {
 	if _, ok := c.m[k]; ok {
 		return
 	}
-	if len(c.order) >= c.max {
-		delete(c.m, c.order[0])
+	entryBytes := len(r.out) + 64
+	if c.maxBytes > 0 && entryBytes > c.maxBytes {
+		return
+	}
+	for len(c.order) > 0 && (len(c.order) >= c.max || (c.maxBytes > 0 && c.curBytes+entryBytes > c.maxBytes)) {
+		evictKey := c.order[0]
+		if evictVal, ok := c.m[evictKey]; ok {
+			c.curBytes -= len(evictVal.out) + 64
+			delete(c.m, evictKey)
+		}
 		c.order = c.order[1:]
 	}
 	c.m[k] = r
+	c.curBytes += entryBytes
 	c.order = append(c.order, k)
 }
 
@@ -107,40 +149,40 @@ func NewOptimizationEngine(folder *StateFolder) *OptimizationEngine {
 func (e *OptimizationEngine) pruneString(s string) (string, SafetyStats) {
 	if len(s) > maxCacheableBytes || e.cache == nil {
 		out, st := pruneContentStringWithSafety(s, e.safety)
-		st.HistoryFindings = st.Total()
+		st.HistoryFindings = st.Risky()
 		return out, st
 	}
 	k := sha256.Sum256([]byte("S\x00" + s))
 	if r, ok := e.cache.get(k); ok {
 		// Seen on an earlier turn: output is identical, report nothing new.
-		return r.out, SafetyStats{HistoryFindings: r.stats.Total()}
+		return r.out, SafetyStats{HistoryFindings: r.stats.Risky()}
 	}
 	out, st := pruneContentStringWithSafety(s, e.safety)
 	e.cache.put(k, pruneResult{out: out, stats: st})
-	st.HistoryFindings = st.Total()
+	st.HistoryFindings = st.Risky()
 	return out, st
 }
 
 func (e *OptimizationEngine) pruneJSONObject(m map[string]any) (any, SafetyStats) {
 	if e.cache != nil {
-		if raw, err := json.Marshal(m); err == nil && len(raw) <= maxCacheableBytes {
+		if raw, err := marshalNoEscape(m); err == nil && len(raw) <= maxCacheableBytes {
 			k := sha256.Sum256(append([]byte("J\x00"), raw...))
 			if r, ok := e.cache.get(k); ok {
 				var cachedObj any
-				if json.Unmarshal([]byte(r.out), &cachedObj) == nil {
-					return cachedObj, SafetyStats{HistoryFindings: r.stats.Total()}
+				if unmarshalUseNumber([]byte(r.out), &cachedObj) == nil {
+					return cachedObj, SafetyStats{HistoryFindings: r.stats.Risky()}
 				}
 			}
 			pruned, st := pruneAnyWithSafety(m, e.safety)
-			if outBytes, err := json.Marshal(pruned); err == nil {
+			if outBytes, err := marshalNoEscape(pruned); err == nil {
 				e.cache.put(k, pruneResult{out: string(outBytes), stats: st})
 			}
-			st.HistoryFindings = st.Total()
+			st.HistoryFindings = st.Risky()
 			return pruned, st
 		}
 	}
 	pruned, st := pruneAnyWithSafety(m, e.safety)
-	st.HistoryFindings = st.Total()
+	st.HistoryFindings = st.Risky()
 	return pruned, st
 }
 
@@ -148,7 +190,7 @@ func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, 
 	stats := OptimizationStats{OriginalBytes: len(raw), PrunedBytes: len(raw)}
 
 	var payload map[string]any
-	if err := json.Unmarshal(raw, &payload); err != nil {
+	if err := unmarshalUseNumber(raw, &payload); err != nil {
 		return raw, stats, err
 	}
 	if m, ok := payload["model"].(string); ok {
@@ -189,7 +231,7 @@ func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, 
 		}
 
 		// Stage 3: Cache-friendly, turn-boundary-safe local semantic folding.
-		// Skip folding when untrusted safety findings exist in history so injected text isn't laundered into user summaries.
+		// Skip folding when risky safety findings exist in history so injected text isn't laundered into user summaries.
 		if e.folder != nil && !(e.safety.Mode != SafeModeOff && stats.Safety.HistoryFindings > 0) {
 			foldCtx, cancel := context.WithTimeout(ctx, e.foldTimeout)
 			compacted, didFold := e.folder.FoldHistory(foldCtx, msgs)
@@ -255,7 +297,7 @@ func (e *OptimizationEngine) Optimize(ctx context.Context, raw []byte) ([]byte, 
 		}
 	}
 
-	out, err := json.Marshal(payload)
+	out, err := marshalNoEscape(payload)
 	if err != nil {
 		return raw, stats, err
 	}
@@ -395,10 +437,10 @@ func pruneContentInner(s string, cfg SafetyConfig) (string, SafetyStats) {
 	if (strings.HasPrefix(trimmed, "{") && strings.HasSuffix(trimmed, "}")) ||
 		(strings.HasPrefix(trimmed, "[") && strings.HasSuffix(trimmed, "]")) {
 		var parsed any
-		if err := json.Unmarshal([]byte(trimmed), &parsed); err == nil {
+		if err := unmarshalUseNumber([]byte(trimmed), &parsed); err == nil {
 			pruned, ps := pruneAnyWithSafety(parsed, cfg)
 			stats.Merge(ps)
-			if b, err := json.Marshal(pruned); err == nil {
+			if b, err := marshalNoEscape(pruned); err == nil {
 				return string(b), stats
 			}
 		}
@@ -699,12 +741,14 @@ func writeFilteredAttrsSlice(out *bytes.Buffer, attrs []html.Attribute, cfg Safe
 	sanitize := cfg.Mode == SafeModeSanitize
 	for _, attr := range attrs {
 		key := attr.Key
-		if !allowedAttrs[key] {
+		if !allowedAttrs[key] && !cfg.KeepAttrs[key] {
 			continue
 		}
 		val := attr.Val
-		if cfg.Mode != SafeModeOff && scannableTextAttrs[key] && val != "" {
-			cleaned, inv, susp := inspectAndSanitizeText(val, sanitize, true)
+		if cfg.Mode != SafeModeOff && val != "" {
+			// Every kept attribute is scanned (href, id, name, action, data-testid... can carry payloads too);
+			// the "unusually long" heuristic applies only to free-text attributes.
+			cleaned, inv, susp := inspectAndSanitizeText(val, sanitize, scannableTextAttrs[key])
 			stats.InvisibleChars += inv
 			stats.SuspiciousPhrases += susp
 			if sanitize {
@@ -738,6 +782,15 @@ func pruneHTML(raw string) string {
 	return out
 }
 
+func lastIndex(stack []string, tag string) int {
+	for i := len(stack) - 1; i >= 0; i-- {
+		if stack[i] == tag {
+			return i
+		}
+	}
+	return -1
+}
+
 func flushPendingSpace(out *bytes.Buffer, pendingSpace *bool) {
 	if *pendingSpace {
 		if b := out.Bytes(); len(b) > 0 && !isSpaceByte(b[len(b)-1]) {
@@ -756,17 +809,17 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 	var skipStack []htmlSkipFrame
 	pendingSpace := false
 	preDepth := 0
+	var openTags []string // visible, written, non-void elements (for implicit-close handling)
 	sanitize := cfg.Mode == SafeModeSanitize
 
 	for {
 		switch tok.Next() {
 		case html.ErrorToken:
 			if sanitize && inHiddenSubtree(skipStack) {
-				fb := cfg
-				fb.Mode = SafeModeFlag // flag-only: nothing is dropped, so no truncation risk
-				res, st := pruneHTMLWithSafety(raw, fb)
-				st.Fallbacks++
-				return res, st
+				// Unterminated hidden element: fail CLOSED (drop to end of input) instead of re-running
+				// in flag mode, which would forward the hidden payload and let a page defeat sanitize
+				// just by leaving a hidden tag open.
+				stats.Fallbacks++
 			}
 			res := strings.TrimSpace(out.String())
 			return res, stats
@@ -827,6 +880,9 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 			out.WriteString(tag)
 			writeFilteredAttrsSlice(&out, attrs, cfg, &stats)
 			out.WriteByte('>')
+			if !htmlVoidTags[tag] {
+				openTags = append(openTags, tag)
+			}
 
 		case html.SelfClosingTagToken:
 			tn, hasAttr := tok.TagName()
@@ -869,13 +925,26 @@ func pruneHTMLWithSafety(raw string, cfg SafetyConfig) (string, SafetyStats) {
 			tag := asciiToLower(tn)
 			if len(skipStack) > 0 {
 				// Unwind stack to matching open tag so unclosed tags inside hidden subtrees don't leak.
+				matched := false
 				for idx := len(skipStack) - 1; idx >= 0; idx-- {
 					if skipStack[idx].tag == tag {
 						skipStack = skipStack[:idx]
+						matched = true
 						break
 					}
 				}
-				continue
+				if matched {
+					continue
+				}
+				// No matching frame: if the tag closes a VISIBLE ancestor, a browser would also end the
+				// hidden subtree here (implicit close). Do the same, then handle the end tag normally.
+				if lastIndex(openTags, tag) < 0 {
+					continue
+				}
+				skipStack = skipStack[:0]
+			}
+			if i := lastIndex(openTags, tag); i >= 0 {
+				openTags = openTags[:i]
 			}
 			if containerSkipTags[tag] || voidSkipTags[tag] {
 				continue

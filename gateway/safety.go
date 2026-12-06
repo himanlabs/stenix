@@ -4,7 +4,6 @@ import (
 	"regexp"
 	"strconv"
 	"strings"
-	"unicode"
 )
 
 const (
@@ -30,6 +29,12 @@ func (s SafetyStats) Total() int {
 	return s.HiddenFound + s.InvisibleChars + s.SuspiciousPhrases
 }
 
+// Risky counts only signals that indicate possible injection (not ordinary hidden UI such as
+// modals or menus, which exist on most real pages). Use it for decisions such as skipping folding.
+func (s SafetyStats) Risky() int {
+	return s.InvisibleChars + s.SuspiciousPhrases
+}
+
 func (s *SafetyStats) Merge(other SafetyStats) {
 	s.HiddenFound += other.HiddenFound
 	s.HiddenDropped += other.HiddenDropped
@@ -43,6 +48,7 @@ type SafetyConfig struct {
 	Mode           string
 	UntrustedLabel bool
 	DropAriaHidden bool
+	KeepAttrs      map[string]bool
 }
 
 func LoadSafetyConfig() SafetyConfig {
@@ -54,10 +60,22 @@ func LoadSafetyConfig() SafetyConfig {
 	}
 	label := strings.EqualFold(strings.TrimSpace(getEnvAny([]string{"STENIX_UNTRUSTED_LABEL", "STENO_UNTRUSTED_LABEL"}, "false")), "true")
 	dropAriaHidden := strings.EqualFold(strings.TrimSpace(getEnvAny([]string{"STENIX_DROP_ARIA_HIDDEN", "STENO_DROP_ARIA_HIDDEN"}, "false")), "true")
+
+	var keepAttrs map[string]bool
+	if rawKeep := strings.TrimSpace(getEnvAny([]string{"STENIX_KEEP_ATTRS", "STENO_KEEP_ATTRS"}, "")); rawKeep != "" {
+		keepAttrs = make(map[string]bool)
+		for _, part := range strings.Split(rawKeep, ",") {
+			if attr := strings.ToLower(strings.TrimSpace(part)); attr != "" {
+				keepAttrs[attr] = true
+			}
+		}
+	}
+
 	return SafetyConfig{
 		Mode:           mode,
 		UntrustedLabel: label,
 		DropAriaHidden: dropAriaHidden,
+		KeepAttrs:      keepAttrs,
 	}
 }
 
@@ -88,7 +106,7 @@ func isHiddenStyle(style string) bool {
 	if strings.TrimSpace(style) == "" {
 		return false
 	}
-	var posFixedOrAbs, offscreenCoord, zeroW, zeroH, overflowHidden bool
+	var posFixedOrAbs, offscreenCoord, zeroW, zeroH, zeroMaxH, overflowHidden bool
 	decls := strings.Split(style, ";")
 	for _, decl := range decls {
 		colon := strings.IndexByte(decl, ':')
@@ -139,6 +157,18 @@ func isHiddenStyle(style string) bool {
 			if isLargeNegativePx(val) {
 				offscreenCoord = true
 			}
+		case "color":
+			if val == "transparent" || val == "rgba(0,0,0,0)" || val == "rgba(0, 0, 0, 0)" {
+				return true
+			}
+		case "transform":
+			if strings.HasPrefix(strings.ReplaceAll(val, " ", ""), "scale(0") {
+				return true
+			}
+		case "max-height":
+			if isZeroCSSUnit(val) {
+				zeroMaxH = true
+			}
 		case "width":
 			if isZeroCSSUnit(val) {
 				zeroW = true
@@ -156,7 +186,7 @@ func isHiddenStyle(style string) bool {
 	if posFixedOrAbs && offscreenCoord {
 		return true
 	}
-	if zeroW && zeroH && overflowHidden {
+	if (zeroW || zeroH || zeroMaxH) && overflowHidden {
 		return true
 	}
 	return false
@@ -202,41 +232,59 @@ func isInvisibleRune(r rune) bool {
 	return false
 }
 
+var phraseRe = buildPhraseRe(suspiciousInjectionPhrases)
+
+// buildPhraseRe compiles all phrases into one case-insensitive regex that tolerates any run of
+// whitespace between words. Matching with a regex (instead of strings.ToLower + Index) avoids
+// byte-offset drift on runes whose lowercase form has a different UTF-8 length (e.g. U+0130).
+func buildPhraseRe(phrases []string) *regexp.Regexp {
+	alts := make([]string, 0, len(phrases))
+	for _, p := range phrases {
+		words := strings.Fields(p)
+		for i, w := range words {
+			words[i] = regexp.QuoteMeta(w)
+		}
+		alts = append(alts, strings.Join(words, `\s+`))
+	}
+	return regexp.MustCompile(`(?i)(?:` + strings.Join(alts, "|") + `)`)
+}
+
+func stripInvisible(s string) (string, int) {
+	n := 0
+	for _, r := range s {
+		if isInvisibleRune(r) {
+			n++
+		}
+	}
+	if n == 0 {
+		return s, 0
+	}
+	var b strings.Builder
+	b.Grow(len(s))
+	for _, r := range s {
+		if !isInvisibleRune(r) {
+			b.WriteRune(r)
+		}
+	}
+	return b.String(), n
+}
+
 // inspectAndSanitizeText scans text for invisible Unicode characters and suspicious injection phrases.
-// When sanitize is true, invisible characters are removed and suspicious phrases are neutralized.
+// Phrase matching always runs on a copy with invisible characters removed, so zero-width characters
+// cannot be used to split a phrase in flag mode. When sanitize is true, invisible characters are
+// removed and suspicious phrases are neutralized.
 func inspectAndSanitizeText(s string, sanitize bool, isAttr bool) (string, int, int) {
 	if s == "" {
 		return s, 0, 0
 	}
-
-	invisibleCount := 0
-	var b strings.Builder
-	if sanitize {
-		b.Grow(len(s))
-	}
-	for _, r := range s {
-		if isInvisibleRune(r) {
-			invisibleCount++
-			continue
-		}
-		if sanitize {
-			b.WriteRune(r)
-		}
-	}
+	stripped, invisibleCount := stripInvisible(s)
 
 	out := s
-	if sanitize && invisibleCount > 0 {
-		out = b.String()
+	if sanitize {
+		out = stripped
 	}
 
-	// Normalize runs of whitespace when checking phrase matches so split spacing doesn't evade detection.
-	lowerCollapsed := normalizeForPhraseScan(out)
-	phraseHits := 0
-	for _, phrase := range suspiciousInjectionPhrases {
-		if strings.Contains(lowerCollapsed, phrase) {
-			phraseHits++
-		}
-	}
+	phraseHits := len(phraseRe.FindAllStringIndex(stripped, -1))
 	if isAttr && len(out) > maxSafeAttrLen && phraseHits == 0 {
 		// Flag unusually long kept attributes (e.g., hidden prompt stuffed inside alt/aria-label).
 		phraseHits++
@@ -245,44 +293,14 @@ func inspectAndSanitizeText(s string, sanitize bool, isAttr bool) (string, int, 
 	if sanitize && phraseHits > 0 {
 		out = neutralizeSuspiciousText(out, isAttr)
 	}
-
 	return out, invisibleCount, phraseHits
-}
-
-func normalizeForPhraseScan(s string) string {
-	var b strings.Builder
-	b.Grow(len(s))
-	lastSpace := false
-	for _, r := range s {
-		if unicode.IsSpace(r) {
-			if !lastSpace {
-				b.WriteByte(' ')
-				lastSpace = true
-			}
-			continue
-		}
-		lastSpace = false
-		b.WriteRune(unicode.ToLower(r))
-	}
-	return b.String()
 }
 
 func neutralizeSuspiciousText(s string, isAttr bool) string {
 	if isAttr && len(s) > maxSafeAttrLen {
 		return "[stenix:filtered-attribute]"
 	}
-	out := s
-	lower := strings.ToLower(out)
-	for _, phrase := range suspiciousInjectionPhrases {
-		for {
-			idx := strings.Index(lower, phrase)
-			if idx < 0 {
-				break
-			}
-			out = out[:idx] + "[stenix:filtered]" + out[idx+len(phrase):]
-			lower = strings.ToLower(out)
-		}
-	}
+	out := phraseRe.ReplaceAllString(s, "[stenix:filtered]")
 	if isAttr && out == s {
 		return "[stenix:filtered-attribute]"
 	}
