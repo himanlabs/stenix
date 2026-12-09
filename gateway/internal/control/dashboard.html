@@ -1,0 +1,89 @@
+<!doctype html>
+<html>
+<head>
+  <title>Stenix Control Plane</title>
+  <style>
+    body { font-family: system-ui, sans-serif; background: #060608; color: #f4f4f5; margin: 2rem; }
+    .grid { display: grid; grid-template-columns: repeat(4, 1fr); gap: 1rem; margin-bottom: 2rem; }
+    .card { background: #0c0c10; padding: 1.25rem; border-radius: 10px; border: 1px solid #27272a; }
+    .val { font-size: 1.6rem; font-weight: 700; color: #34d399; margin-top: 0.4rem; }
+    .sub { font-size: 0.78rem; color: #a1a1aa; margin-top: 0.3rem; }
+    table { width: 100%; border-collapse: collapse; background: #0c0c10; border-radius: 10px; overflow: hidden; }
+    th, td { padding: 0.75rem 1rem; text-align: left; border-bottom: 1px solid #27272a; font-size: 0.85rem; }
+  </style>
+</head>
+<body>
+  <h2>Stenix — Browser-Agent Efficiency, Safety &amp; Canary Control Plane</h2>
+  <div class="grid">
+    <div class="card"><div>Est. Tokens Saved</div><div class="val" id="tokens">-</div><div class="sub" id="reqs">-</div></div>
+    <div class="card"><div>Est. Model-Aware Saved</div><div class="val" id="dollars">-</div><div class="sub" id="billed">-</div></div>
+    <div class="card"><div>Provider Cache Hit</div><div class="val" id="cache">-</div><div class="sub" id="pct">-</div></div>
+    <div class="card"><div>Web Safety Scan</div><div class="val" id="safety">-</div><div class="sub" id="safety-sub">-</div></div>
+    <div class="card"><div>Potential Repeat-Step</div><div class="val" id="repeat">-</div><div class="sub" id="repeat-sub">-</div></div>
+    <div class="card"><div>Cache-Break Signals</div><div class="val" id="breaks">-</div><div class="sub" id="breaks-sub">-</div></div>
+    <div class="card"><div>Canary Task Success</div><div class="val" id="canary">-</div><div class="sub" id="canary-sub">-</div></div>
+    <div class="card"><div>Avg Proxy Overhead</div><div class="val" id="lat">-</div><div class="sub">Fail-open armed</div></div>
+  </div>
+  <table>
+    <thead>
+      <tr><th>Time</th><th>Mode</th><th>Provider / Model</th><th>Path</th><th>Orig &rarr; Pruned</th><th>Prompt (Cached)</th><th>Est. Saved</th><th>Safety</th><th>Repeat</th><th>Overhead</th></tr>
+    </thead>
+    <tbody id="rows"></tbody>
+  </table>
+  <script>
+    function cell(text) {
+      const td = document.createElement('td');
+      td.textContent = text;
+      return td;
+    }
+    async function refresh() {
+      const res = await fetch('/api/stats');
+      const d = await res.json();
+      document.getElementById('tokens').textContent = d.total_tokens_saved.toLocaleString();
+      document.getElementById('reqs').textContent = d.total_requests + ' intercepted calls';
+      document.getElementById('dollars').textContent = '~$' + d.est_dollars_saved.toFixed(4);
+      document.getElementById('billed').textContent = 'Provider billed: $' + (d.provider_billed_usd || 0).toFixed(4);
+      document.getElementById('cache').textContent = (d.cache_hit_pct || 0).toFixed(1) + '%';
+      document.getElementById('pct').textContent = 'Avg payload cut: ' + d.reduction_pct.toFixed(1) + '%';
+      const totalFlags = (d.total_hidden_found || 0) + (d.total_invisible_chars || 0) + (d.total_suspicious_phrases || 0);
+      document.getElementById('safety').textContent = totalFlags.toLocaleString() + ' findings';
+      document.getElementById('safety-sub').textContent = (d.safe_mode || 'flag').toUpperCase() + ': ' + (d.total_hidden_found || 0) + ' hid (' + (d.total_hidden_dropped || 0) + ' drop), ' + (d.total_invisible_chars || 0) + ' inv, ' + (d.total_suspicious_phrases || 0) + ' susp';
+      document.getElementById('repeat').textContent = (d.repeat_step_pct || 0).toFixed(1) + '%';
+      document.getElementById('repeat-sub').textContent = (d.total_repeat_steps || 0) + ' repeats (~$' + (d.repeat_saved_usd || 0).toFixed(4) + ' potential)';
+      document.getElementById('breaks').textContent = (d.total_cache_breaks || 0).toLocaleString();
+      document.getElementById('breaks-sub').textContent = 'sys:' + (d.total_system_drift || 0) + ' tools:' + (d.total_tools_drift || 0) + ' prefix:' + (d.total_prefix_mutation || 0);
+      const c = d.canary || {};
+      const act = c.active || {};
+      const shd = c.shadow || {};
+      document.getElementById('canary').textContent = (act.tasks || shd.tasks) ? ((act.success_rate || 0) * 100).toFixed(0) + '% vs ' + ((shd.success_rate || 0) * 100).toFixed(0) + '%' : 'No outcomes';
+      document.getElementById('canary-sub').textContent = c.rollback_recommended ? 'ROLLBACK RECOMMENDED' : ('Active n=' + (act.tasks || 0) + ' • Shadow n=' + (shd.tasks || 0));
+      document.getElementById('lat').textContent = d.avg_overhead_ms.toFixed(1) + ' ms';
+      const tbody = document.getElementById('rows');
+      tbody.replaceChildren();
+      for (const r of (d.recent || [])) {
+        const savedUsd = (r.pruning_saved_usd || 0) + (r.cache_saved_usd || 0);
+        const safetyParts = [];
+        if (r.hidden_found) safetyParts.push(r.hidden_found + ' hid' + (r.hidden_dropped ? ' (' + r.hidden_dropped + ' drop)' : ''));
+        if (r.invisible_chars) safetyParts.push(r.invisible_chars + ' inv');
+        if (r.suspicious_phrases) safetyParts.push(r.suspicious_phrases + ' susp');
+        const tr = document.createElement('tr');
+        tr.append(
+          cell(new Date(r.timestamp).toLocaleTimeString()),
+          cell(r.mode),
+          cell((r.provider || 'unknown') + (r.model ? ' / ' + r.model : '')),
+          cell(r.path),
+          cell(r.orig_bytes + 'B → ' + r.pruned_bytes + 'B'),
+          cell(r.prompt_tokens ? (r.prompt_tokens + ' (' + r.cached_tokens + ' cached)') : '-'),
+          cell('+' + r.tokens_saved + ' tok (~$' + savedUsd.toFixed(4) + ')'),
+          cell(safetyParts.length ? safetyParts.join(', ') : 'Clean'),
+          cell(r.repeat_step ? ('Yes (~$' + (r.repeat_saved_usd || 0).toFixed(4) + ')') : 'No'),
+          cell(r.overhead_ms + ' ms')
+        );
+        tbody.append(tr);
+      }
+    }
+    refresh();
+    setInterval(refresh, 2000);
+  </script>
+</body>
+</html>

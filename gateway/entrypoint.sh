@@ -12,7 +12,7 @@ cleanup() {
 }
 trap cleanup SIGTERM SIGINT
 
-if [ "${STENIX_FOLD:-${STENO_FOLD:-${SLIVER_FOLD:-false}}}" = "true" ]; then
+if [ "${STENIX_FOLD:-false}" = "true" ]; then
   if [ -f "${MODEL_PATH:-}" ]; then
     LLAMA_BIN="$(command -v llama-server || echo /app/llama-server)"
     echo "[entrypoint] Starting stenix-fold sidecar ($LLAMA_BIN) on 127.0.0.1:9931..."

@@ -1,11 +1,9 @@
-package main
+package proxy
 
 import (
 	"bytes"
 	"context"
-	"crypto/sha256"
 	"crypto/subtle"
-	"encoding/hex"
 	"encoding/json"
 	"fmt"
 	"hash/fnv"
@@ -18,15 +16,15 @@ import (
 	"os"
 	"strconv"
 	"strings"
-	"sync"
 	"sync/atomic"
 	"time"
-)
 
-const (
-	defaultMaxBodyBytes int64 = 32 * 1024 * 1024
-	maxUsageJSONTap           = 512 * 1024
-	maxUsageSSELine           = 256 * 1024
+	"stenix/internal/config"
+	"stenix/internal/model"
+	"stenix/internal/optimizer"
+	"stenix/internal/pricing"
+	"stenix/internal/stepcache"
+	"stenix/internal/store"
 )
 
 type reqTraceKey struct{}
@@ -43,74 +41,50 @@ type providerRoute struct {
 	envKey string
 }
 
+// StenixProxy is the data-plane HTTP reverse proxy handling multi-provider routing,
+// gateway authentication, canary assignment, fail-open optimization, and SSE usage tapping.
 type StenixProxy struct {
+	cfg           config.Config
 	defaultTarget *url.URL
 	routes        []providerRoute
-	shadowMode    bool
-	canaryPct     int
-	gatewayKey    string
-	forceKey      bool
-	maxBodyBytes  int64
 	reqCounter    atomic.Uint64
-	engine        *OptimizationEngine
-	optimizeFn    func(context.Context, []byte) ([]byte, OptimizationStats, error)
-	control       *ControlPlane
-	stepCache     *StepCache
+	engine        *optimizer.Engine
+	optimizeFn    func(context.Context, []byte) ([]byte, model.OptimizationStats, error)
+	store         *store.SQLiteStore
+	stepCache     *stepcache.Tracker
 	reverse       *httputil.ReverseProxy
 }
 
-func NewStenixProxy(upstream string, shadowMode bool, engine *OptimizationEngine, control *ControlPlane) (*StenixProxy, error) {
-	targetURL, err := url.Parse(upstream)
+func NewStenixProxy(cfg config.Config, engine *optimizer.Engine, s *store.SQLiteStore, tracker *stepcache.Tracker) (*StenixProxy, error) {
+	targetURL, err := url.Parse(cfg.UpstreamURL)
 	if err != nil {
 		return nil, err
 	}
 
-	maxBody := defaultMaxBodyBytes
-	if v := os.Getenv("MAX_BODY_BYTES"); v != "" {
-		if parsed, err := strconv.ParseInt(v, 10, 64); err == nil && parsed > 0 {
-			maxBody = parsed
-		}
-	}
-
-	canaryPct := getEnvInt("STENIX_CANARY_PCT", 0, 0)
-	if canaryPct > 100 {
-		canaryPct = 100
-	}
-
-	var optFn func(context.Context, []byte) ([]byte, OptimizationStats, error)
+	var optFn func(context.Context, []byte) ([]byte, model.OptimizationStats, error)
 	if engine != nil {
 		optFn = engine.Optimize
 	}
 
 	sp := &StenixProxy{
+		cfg:           cfg,
 		defaultTarget: targetURL,
-		shadowMode:    shadowMode,
-		canaryPct:     canaryPct,
-		gatewayKey:    strings.TrimSpace(os.Getenv("STENIX_GATEWAY_KEY")),
-		forceKey:      strings.EqualFold(os.Getenv("FORCE_UPSTREAM_KEY"), "true"),
-		maxBodyBytes:  maxBody,
 		engine:        engine,
 		optimizeFn:    optFn,
-		control:       control,
-		stepCache:     NewStepCache(),
+		store:         s,
+		stepCache:     tracker,
 	}
 
 	routeSpecs := []struct {
-		prefix     string
-		name       string
-		envURL     string
-		defaultURL string
-		envKey     string
+		prefix, name, envURL, defaultURL, envKey string
 	}{
 		{"/openai", "openai", "OPENAI_UPSTREAM_URL", "https://api.openai.com", "OPENAI_API_KEY"},
 		{"/anthropic", "anthropic", "ANTHROPIC_UPSTREAM_URL", "https://api.anthropic.com", "ANTHROPIC_API_KEY"},
 		{"/gemini", "gemini", "GEMINI_UPSTREAM_URL", "https://generativelanguage.googleapis.com", "GEMINI_API_KEY"},
 		{"/openrouter", "openrouter", "OPENROUTER_UPSTREAM_URL", "https://openrouter.ai/api", "OPENROUTER_API_KEY"},
 	}
-
 	for _, spec := range routeSpecs {
-		rawURL := getEnv(spec.envURL, spec.defaultURL)
-		parsed, err := url.Parse(rawURL)
+		parsed, err := url.Parse(config.EnvStr(spec.envURL, spec.defaultURL))
 		if err != nil {
 			return nil, err
 		}
@@ -136,16 +110,14 @@ func NewStenixProxy(upstream string, shadowMode bool, engine *OptimizationEngine
 		ExpectContinueTimeout: 1 * time.Second,
 	}
 
-	rp := &httputil.ReverseProxy{
+	sp.reverse = &httputil.ReverseProxy{
 		FlushInterval:  -1,
 		Transport:      transport,
 		Director:       sp.directRequest,
 		ModifyResponse: sp.inspectResponse,
 		ErrorHandler: func(w http.ResponseWriter, r *http.Request, err error) {
 			log.Printf("[stenix-proxy] upstream error on %s: %v", r.URL.Path, err)
-			w.Header().Set("Content-Type", "application/json")
-			w.WriteHeader(http.StatusBadGateway)
-			_ = json.NewEncoder(w).Encode(map[string]any{
+			writeJSON(w, http.StatusBadGateway, map[string]any{
 				"error": map[string]any{
 					"message": "upstream LLM provider unreachable",
 					"type":    "stenix_upstream_error",
@@ -153,16 +125,19 @@ func NewStenixProxy(upstream string, shadowMode bool, engine *OptimizationEngine
 			})
 		},
 	}
-	sp.reverse = rp
 	return sp, nil
 }
 
+// SetOptimizeFunc overrides the optimization hook (used in tests for fault/panic injection).
+func (sp *StenixProxy) SetOptimizeFunc(fn func(context.Context, []byte) ([]byte, model.OptimizationStats, error)) {
+	sp.optimizeFn = fn
+}
+
 func (sp *StenixProxy) authorized(r *http.Request) bool {
-	if sp.gatewayKey == "" {
+	if sp.cfg.GatewayKey == "" {
 		return true
 	}
-	got := r.Header.Get("X-Stenix-Key")
-	return subtle.ConstantTimeCompare([]byte(got), []byte(sp.gatewayKey)) == 1
+	return subtle.ConstantTimeCompare([]byte(r.Header.Get("X-Stenix-Key")), []byte(sp.cfg.GatewayKey)) == 1
 }
 
 func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
@@ -172,33 +147,7 @@ func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 			writeJSON(w, http.StatusOK, map[string]any{"status": "ok"})
 			return
 		case "/readyz":
-			mode := "ACTIVE"
-			if sp.shadowMode {
-				mode = "SHADOW"
-			}
-			foldEnabled := sp.engine != nil && sp.engine.folder != nil && sp.engine.folder.enabled
-			cacheMode := "prefix_lock"
-			safeMode := SafeModeFlag
-			untrustedLabel := false
-			dropAriaHidden := false
-			if sp.engine != nil {
-				cacheMode = sp.engine.cacheMode
-				safeMode = sp.engine.safety.Mode
-				untrustedLabel = sp.engine.safety.UntrustedLabel
-				dropAriaHidden = sp.engine.safety.DropAriaHidden
-			}
-			writeJSON(w, http.StatusOK, map[string]any{
-				"status":             "ready",
-				"mode":               mode,
-				"canary_pct":         sp.canaryPct,
-				"auth_required":      sp.gatewayKey != "",
-				"cache_mode":         cacheMode,
-				"fold_enabled":       foldEnabled,
-				"safe_mode":          safeMode,
-				"untrusted_label":    untrustedLabel,
-				"drop_aria_hidden":   dropAriaHidden,
-				"step_cache_enabled": sp.stepCache.Enabled(),
-			})
+			sp.handleReadyz(w)
 			return
 		}
 	}
@@ -209,11 +158,36 @@ func (sp *StenixProxy) ServeHTTP(w http.ResponseWriter, r *http.Request) {
 	}
 
 	seq := sp.reqCounter.Add(1)
-	trace := &reqTrace{
-		reqID: fmt.Sprintf("%d-%d", time.Now().UnixNano(), seq),
-	}
+	trace := &reqTrace{reqID: fmt.Sprintf("%d-%d", time.Now().UnixNano(), seq)}
 	r = r.WithContext(context.WithValue(r.Context(), reqTraceKey{}, trace))
 	sp.reverse.ServeHTTP(&sseFlusherWriter{ResponseWriter: w}, r)
+}
+
+func (sp *StenixProxy) handleReadyz(w http.ResponseWriter) {
+	mode := "ACTIVE"
+	if sp.cfg.ShadowMode {
+		mode = "SHADOW"
+	}
+	cacheMode := sp.cfg.CacheMode
+	foldEnabled := sp.cfg.FoldEnabled
+	safety := sp.cfg.Safety
+	if sp.engine != nil {
+		cacheMode = sp.engine.CacheMode()
+		foldEnabled = sp.engine.FolderEnabled()
+		safety = sp.engine.SafetyConfig()
+	}
+	writeJSON(w, http.StatusOK, map[string]any{
+		"status":             "ready",
+		"mode":               mode,
+		"canary_pct":         sp.cfg.CanaryPct,
+		"auth_required":      sp.cfg.GatewayKey != "",
+		"cache_mode":         cacheMode,
+		"fold_enabled":       foldEnabled,
+		"safe_mode":          safety.Mode,
+		"untrusted_label":    safety.UntrustedLabel,
+		"drop_aria_hidden":   safety.DropAriaHidden,
+		"step_cache_enabled": sp.stepCache.Enabled(),
+	})
 }
 
 func (sp *StenixProxy) resolveTarget(reqPath string) (*url.URL, string, string, string) {
@@ -235,17 +209,14 @@ func (sp *StenixProxy) directRequest(req *http.Request) {
 	sessionKey := deriveSessionKey(req)
 	taskID := strings.TrimSpace(req.Header.Get("X-Stenix-Task"))
 
-	// Strip internal Stenix routing/control headers before forwarding upstream.
 	req.Header.Del("X-Stenix-Key")
 	req.Header.Del("X-Stenix-Session")
 	req.Header.Del("X-Stenix-Task")
 
 	targetURL, forwardedPath, provider, providerKeyEnv := sp.resolveTarget(origPath)
-
-	joinedPath := joinTargetPath(targetURL.Path, forwardedPath)
 	req.URL.Scheme = targetURL.Scheme
 	req.URL.Host = targetURL.Host
-	req.URL.Path = joinedPath
+	req.URL.Path = joinTargetPath(targetURL.Path, forwardedPath)
 	req.URL.RawPath = ""
 	if targetURL.RawQuery != "" && req.URL.RawQuery != "" {
 		req.URL.RawQuery = targetURL.RawQuery + "&" + req.URL.RawQuery
@@ -260,49 +231,28 @@ func (sp *StenixProxy) directRequest(req *http.Request) {
 	sp.interceptRequest(req, origPath, provider, sessionKey, taskID)
 }
 
-func deriveSessionKey(req *http.Request) string {
-	if s := strings.TrimSpace(req.Header.Get("X-Stenix-Session")); s != "" {
-		return "sess:" + shortSHA256(s)
-	}
-	for _, hdr := range []string{"Authorization", "x-api-key", "x-goog-api-key"} {
-		if v := strings.TrimSpace(req.Header.Get(hdr)); v != "" {
-			return "key:" + shortSHA256(v)
-		}
-	}
-	return "default"
-}
-
-func shortSHA256(s string) string {
-	sum := sha256.Sum256([]byte(s))
-	return hex.EncodeToString(sum[:8])
-}
-
-func (sp *StenixProxy) applyAuthHeaders(req *http.Request, targetURL *url.URL, provider string, providerKeyEnv string) {
+func (sp *StenixProxy) applyAuthHeaders(req *http.Request, targetURL *url.URL, provider, providerKeyEnv string) {
 	masterKey := os.Getenv("UPSTREAM_API_KEY")
 	providerKey := ""
 	if providerKeyEnv != "" {
 		providerKey = os.Getenv(providerKeyEnv)
 	}
-
 	if masterKey != "" {
 		setProviderAuthHeader(req, targetURL, provider, masterKey)
 		return
 	}
-
 	if providerKey == "" {
 		return
 	}
-
 	hasClientAuth := req.Header.Get("Authorization") != "" ||
 		req.Header.Get("x-api-key") != "" ||
 		req.Header.Get("x-goog-api-key") != ""
-
-	if !hasClientAuth || sp.forceKey {
+	if !hasClientAuth || sp.cfg.ForceAuthKey {
 		setProviderAuthHeader(req, targetURL, provider, providerKey)
 	}
 }
 
-func setProviderAuthHeader(req *http.Request, targetURL *url.URL, provider string, key string) {
+func setProviderAuthHeader(req *http.Request, targetURL *url.URL, provider, key string) {
 	host := strings.ToLower(targetURL.Host)
 	switch {
 	case provider == "anthropic" || strings.Contains(host, "anthropic.com"):
@@ -320,26 +270,38 @@ func setProviderAuthHeader(req *http.Request, targetURL *url.URL, provider strin
 	}
 }
 
-func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, provider string, sessionKey string, taskID string) {
+func (sp *StenixProxy) assignArm(taskID string) (active bool, taskHash, mode string) {
+	active = !sp.cfg.ShadowMode
+	if taskID != "" {
+		taskHash = store.ShortHash(taskID)
+		if sp.cfg.CanaryPct > 0 {
+			h := fnv.New32a()
+			_, _ = h.Write([]byte(taskID))
+			active = int(h.Sum32()%100) < sp.cfg.CanaryPct
+		}
+	}
+	if active {
+		return true, taskHash, "ACTIVE"
+	}
+	return false, taskHash, "SHADOW"
+}
+
+func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath, provider, sessionKey, taskID string) {
 	if req.Method != http.MethodPost || req.Body == nil {
 		return
 	}
-
 	ct := strings.ToLower(req.Header.Get("Content-Type"))
 	if ct != "" && !strings.Contains(ct, "application/json") {
 		return
 	}
 
-	limited := io.LimitReader(req.Body, sp.maxBodyBytes+1)
-	rawBody, err := io.ReadAll(limited)
+	rawBody, err := io.ReadAll(io.LimitReader(req.Body, sp.cfg.MaxBodyBytes+1))
 	if err != nil || len(rawBody) == 0 {
 		_ = req.Body.Close()
 		return
 	}
-
-	// Oversized request: fail-open without buffering the rest in memory.
-	if int64(len(rawBody)) > sp.maxBodyBytes {
-		log.Printf("[stenix-proxy] fail-open body exceeds MAX_BODY_BYTES (%d) on %s", sp.maxBodyBytes, metricPath)
+	if int64(len(rawBody)) > sp.cfg.MaxBodyBytes {
+		log.Printf("[stenix-proxy] fail-open body exceeds MAX_BODY_BYTES (%d) on %s", sp.cfg.MaxBodyBytes, metricPath)
 		req.Body = struct {
 			io.Reader
 			io.Closer
@@ -351,82 +313,9 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 	}
 	_ = req.Body.Close()
 
-	// Canary arm assignment per task (every step of a task stays in the same arm).
-	active := !sp.shadowMode
-	taskHash := ""
-	if taskID != "" {
-		taskHash = shortSHA256(taskID)
-		if sp.canaryPct > 0 {
-			h := fnv.New32a()
-			_, _ = h.Write([]byte(taskID))
-			active = int(h.Sum32()%100) < sp.canaryPct
-		}
-	}
-	mode := "SHADOW"
-	if active {
-		mode = "ACTIVE"
-	}
-
+	active, taskHash, mode := sp.assignArm(taskID)
 	start := time.Now()
-	foldTimeout := 1500 * time.Millisecond
-	if sp.engine != nil {
-		foldTimeout = sp.engine.foldTimeout
-	}
-	outerTimeout := foldTimeout + 300*time.Millisecond
-	ctx, cancel := context.WithTimeout(req.Context(), outerTimeout)
-	defer cancel()
-
-	type result struct {
-		body  []byte
-		stats OptimizationStats
-		err   error
-	}
-	ch := make(chan result, 1)
-	optFn := sp.optimizeFn
-	if optFn == nil && sp.engine != nil {
-		optFn = sp.engine.Optimize
-	}
-	go func() {
-		defer func() {
-			if r := recover(); r != nil {
-				log.Printf("[stenix-proxy] recovered panic in Optimize: %v", r)
-				ch <- result{err: fmt.Errorf("panic: %v", r)}
-			}
-		}()
-		if optFn == nil {
-			ch <- result{body: rawBody, stats: OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody), Bypassed: true}}
-			return
-		}
-		b, st, e := optFn(ctx, rawBody)
-		ch <- result{body: b, stats: st, err: e}
-	}()
-
-	var finalBody []byte
-	var hashBody []byte
-	var recordedStats OptimizationStats
-
-	select {
-	case res := <-ch:
-		if res.err != nil {
-			log.Printf("[stenix-proxy] fail-open parse err on %s: %v", metricPath, res.err)
-			finalBody = rawBody
-			recordedStats = OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody)}
-		} else {
-			recordedStats = res.stats
-			if !res.stats.Bypassed {
-				hashBody = res.body
-			}
-			if !active || res.stats.Bypassed {
-				finalBody = rawBody
-			} else {
-				finalBody = res.body
-			}
-		}
-	case <-ctx.Done():
-		log.Printf("[stenix-proxy] fail-open outer timeout on %s", metricPath)
-		finalBody = rawBody
-		recordedStats = OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody)}
-	}
+	finalBody, hashBody, recordedStats := sp.runOptimizeSafely(req.Context(), rawBody, metricPath, active)
 
 	modelName := recordedStats.Model
 	if modelName == "" {
@@ -435,7 +324,7 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 
 	repeatStep := false
 	repeatSavedUSD := 0.0
-	var breaks CacheBreakInfo
+	var breaks model.CacheBreakInfo
 	if !recordedStats.Bypassed && len(hashBody) > 0 && sp.stepCache != nil {
 		repeatStep, _, breaks = sp.stepCache.InspectRequest(sessionKey, provider, modelName, hashBody)
 		if repeatStep {
@@ -443,9 +332,8 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 			if !active || basisBytes <= 0 {
 				basisBytes = recordedStats.OriginalBytes
 			}
-			estTok := basisBytes / 4
-			if estTok > 0 {
-				repeatSavedUSD = float64(estTok) / 1_000_000.0 * LookupModelPricing(modelName).InputPerMillion
+			if estTok := basisBytes / 4; estTok > 0 {
+				repeatSavedUSD = float64(estTok) / 1_000_000.0 * pricing.Lookup(modelName).InputPerMillion
 			}
 		}
 	}
@@ -456,12 +344,11 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 		reqID = trace.reqID
 	}
 
-	overhead := time.Since(start).Milliseconds()
-	if sp.control != nil && !recordedStats.Bypassed {
+	if sp.store != nil && !recordedStats.Bypassed {
 		if trace != nil {
 			trace.recorded = true
 		}
-		sp.control.Record(MetricEvent{
+		sp.store.Record(model.MetricEvent{
 			RequestID:         reqID,
 			Timestamp:         time.Now(),
 			Path:              metricPath,
@@ -472,7 +359,7 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 			OrigBytes:         recordedStats.OriginalBytes,
 			PrunedBytes:       recordedStats.PrunedBytes,
 			TokensSaved:       recordedStats.ApproxSaved,
-			OverheadMs:        overhead,
+			OverheadMs:        time.Since(start).Milliseconds(),
 			Folded:            recordedStats.Folded,
 			HiddenFound:       recordedStats.Safety.HiddenFound,
 			HiddenDropped:     recordedStats.Safety.HiddenDropped,
@@ -493,8 +380,61 @@ func (sp *StenixProxy) interceptRequest(req *http.Request, metricPath string, pr
 	req.Header.Set("Content-Length", strconv.Itoa(len(finalBody)))
 }
 
+func (sp *StenixProxy) runOptimizeSafely(reqCtx context.Context, rawBody []byte, metricPath string, active bool) (finalBody, hashBody []byte, stats model.OptimizationStats) {
+	foldTimeout := 1500 * time.Millisecond
+	if sp.engine != nil {
+		foldTimeout = sp.engine.FoldTimeout()
+	}
+	ctx, cancel := context.WithTimeout(reqCtx, foldTimeout+300*time.Millisecond)
+	defer cancel()
+
+	type result struct {
+		body  []byte
+		stats model.OptimizationStats
+		err   error
+	}
+	ch := make(chan result, 1)
+	optFn := sp.optimizeFn
+	if optFn == nil && sp.engine != nil {
+		optFn = sp.engine.Optimize
+	}
+
+	go func() {
+		defer func() {
+			if r := recover(); r != nil {
+				log.Printf("[stenix-proxy] recovered panic in Optimize: %v", r)
+				ch <- result{err: fmt.Errorf("panic: %v", r)}
+			}
+		}()
+		if optFn == nil {
+			ch <- result{body: rawBody, stats: model.OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody), Bypassed: true}}
+			return
+		}
+		b, st, e := optFn(ctx, rawBody)
+		ch <- result{body: b, stats: st, err: e}
+	}()
+
+	select {
+	case res := <-ch:
+		if res.err != nil {
+			log.Printf("[stenix-proxy] fail-open parse err on %s: %v", metricPath, res.err)
+			return rawBody, nil, model.OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody)}
+		}
+		if !res.stats.Bypassed {
+			hashBody = res.body
+		}
+		if !active || res.stats.Bypassed {
+			return rawBody, hashBody, res.stats
+		}
+		return res.body, hashBody, res.stats
+	case <-ctx.Done():
+		log.Printf("[stenix-proxy] fail-open outer timeout on %s", metricPath)
+		return rawBody, nil, model.OptimizationStats{OriginalBytes: len(rawBody), PrunedBytes: len(rawBody)}
+	}
+}
+
 func (sp *StenixProxy) inspectResponse(resp *http.Response) error {
-	if sp.control == nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK {
+	if sp.store == nil || resp == nil || resp.Body == nil || resp.StatusCode != http.StatusOK {
 		return nil
 	}
 	if resp.Header.Get("Content-Encoding") != "" {
@@ -513,103 +453,24 @@ func (sp *StenixProxy) inspectResponse(resp *http.Response) error {
 	}
 
 	resp.Body = &usageTapReadCloser{
-		inner:   resp.Body,
-		reqID:   trace.reqID,
-		control: sp.control,
-		isSSE:   isSSE,
+		inner: resp.Body,
+		reqID: trace.reqID,
+		store: sp.store,
+		isSSE: isSSE,
 	}
 	return nil
 }
 
-type usageTapReadCloser struct {
-	inner     io.ReadCloser
-	reqID     string
-	control   *ControlPlane
-	isSSE     bool
-	jsonBuf   bytes.Buffer
-	lineBuf   []byte
-	usage     ProviderUsage
-	closeOnce sync.Once
-}
-
-func (u *usageTapReadCloser) Read(p []byte) (int, error) {
-	n, err := u.inner.Read(p)
-	if n > 0 {
-		chunk := p[:n]
-		if u.isSSE {
-			u.consumeSSEChunk(chunk)
-		} else if u.jsonBuf.Len() < maxUsageJSONTap {
-			remain := maxUsageJSONTap - u.jsonBuf.Len()
-			if len(chunk) > remain {
-				u.jsonBuf.Write(chunk[:remain])
-			} else {
-				u.jsonBuf.Write(chunk)
-			}
+func deriveSessionKey(req *http.Request) string {
+	if s := strings.TrimSpace(req.Header.Get("X-Stenix-Session")); s != "" {
+		return "sess:" + store.ShortHash(s)
+	}
+	for _, hdr := range []string{"Authorization", "x-api-key", "x-goog-api-key"} {
+		if v := strings.TrimSpace(req.Header.Get(hdr)); v != "" {
+			return "key:" + store.ShortHash(v)
 		}
 	}
-	return n, err
-}
-
-func (u *usageTapReadCloser) consumeSSEChunk(chunk []byte) {
-	if len(u.lineBuf)+len(chunk) > maxUsageSSELine {
-		u.lineBuf = u.lineBuf[:0]
-		return
-	}
-	u.lineBuf = append(u.lineBuf, chunk...)
-	for {
-		idx := bytes.IndexByte(u.lineBuf, '\n')
-		if idx < 0 {
-			break
-		}
-		line := bytes.TrimSpace(u.lineBuf[:idx])
-		u.lineBuf = u.lineBuf[idx+1:]
-		u.processSSELine(line)
-	}
-}
-
-func (u *usageTapReadCloser) processSSELine(line []byte) {
-	if !bytes.HasPrefix(line, []byte("data:")) {
-		return
-	}
-	payload := bytes.TrimSpace(bytes.TrimPrefix(line, []byte("data:")))
-	if len(payload) == 0 || bytes.Equal(payload, []byte("[DONE]")) {
-		return
-	}
-	if !bytes.Contains(payload, []byte("usage")) {
-		return
-	}
-	if parsed, ok := ParseProviderUsageJSON(payload); ok || parsed.Model != "" {
-		u.usage.Merge(parsed)
-	}
-}
-
-func (u *usageTapReadCloser) Close() error {
-	err := u.inner.Close()
-	u.closeOnce.Do(func() {
-		if u.isSSE {
-			if len(u.lineBuf) > 0 {
-				u.processSSELine(bytes.TrimSpace(u.lineBuf))
-				u.lineBuf = nil
-			}
-		} else if u.jsonBuf.Len() > 0 {
-			if parsed, ok := ParseProviderUsageJSON(u.jsonBuf.Bytes()); ok || parsed.Model != "" {
-				u.usage.Merge(parsed)
-			}
-		}
-
-		if u.usage.PromptTokens > 0 || u.usage.CachedTokens > 0 || u.usage.CacheCreationTokens > 0 || u.usage.CompletionTokens > 0 || u.usage.Model != "" {
-			u.control.RecordUsage(UsageUpdate{
-				RequestID:           u.reqID,
-				Model:               u.usage.Model,
-				PromptTokens:        u.usage.PromptTokens,
-				CachedTokens:        u.usage.CachedTokens,
-				CacheCreationTokens: u.usage.CacheCreationTokens,
-				CompletionTokens:    u.usage.CompletionTokens,
-				ReportedCostUSD:     u.usage.ReportedCostUSD,
-			})
-		}
-	})
-	return err
+	return "default"
 }
 
 func extractModelFromPath(reqPath string) string {
@@ -627,7 +488,7 @@ func extractModelFromPath(reqPath string) string {
 	return strings.TrimSpace(rest)
 }
 
-func joinTargetPath(basePath string, reqPath string) string {
+func joinTargetPath(basePath, reqPath string) string {
 	base := strings.TrimRight(basePath, "/")
 	if reqPath == "" {
 		if base == "" {
@@ -638,14 +499,10 @@ func joinTargetPath(basePath string, reqPath string) string {
 	if !strings.HasPrefix(reqPath, "/") {
 		reqPath = "/" + reqPath
 	}
-
-	// Avoid duplicating /v1 when UPSTREAM_URL ends in /v1 or /openai (e.g. Gemini OpenAI compat)
-	// and client SDK sends /v1/chat/completions.
 	if (strings.HasSuffix(base, "/v1") || strings.HasSuffix(base, "/openai")) &&
 		(reqPath == "/v1" || strings.HasPrefix(reqPath, "/v1/")) {
 		reqPath = strings.TrimPrefix(reqPath, "/v1")
 	}
-
 	if base == "" {
 		if reqPath == "" {
 			return "/"
@@ -694,14 +551,4 @@ func writeJSON(w http.ResponseWriter, status int, payload any) {
 	w.Header().Set("Content-Type", "application/json")
 	w.WriteHeader(status)
 	_ = json.NewEncoder(w).Encode(payload)
-}
-
-type sseFlusherWriter struct {
-	http.ResponseWriter
-}
-
-func (w *sseFlusherWriter) Flush() {
-	if f, ok := w.ResponseWriter.(http.Flusher); ok {
-		f.Flush()
-	}
 }

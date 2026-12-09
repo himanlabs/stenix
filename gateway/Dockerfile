@@ -3,23 +3,27 @@ FROM golang:1.27-bookworm AS go-builder
 
 WORKDIR /src
 COPY go.mod go.sum* ./
-COPY *.go ./
-RUN go mod tidy && go mod download && \
-    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/stenix .
+COPY cmd ./cmd
+COPY internal ./internal
+RUN go mod download && \
+    CGO_ENABLED=0 GOOS=linux go build -trimpath -ldflags="-s -w" -o /out/stenix ./cmd/stenix
 
 # Stage 2: Package Stenix + llama-server in one runtime image
 FROM ghcr.io/ggml-org/llama.cpp:server AS runtime
 
-RUN apt-get update && apt-get install -y --no-install-recommends \
-    ca-certificates \
-    curl \
-    && rm -rf /var/lib/apt/lists/*
+RUN if ! command -v curl >/dev/null 2>&1 || [ ! -d /etc/ssl/certs ]; then \
+        rm -rf /var/lib/apt/lists/* && \
+        apt-get update -o Acquire::Retries=5 && \
+        apt-get install -y --no-install-recommends ca-certificates curl && \
+        rm -rf /var/lib/apt/lists/*; \
+    fi
 
 COPY --from=go-builder /out/stenix /usr/local/bin/stenix
 COPY entrypoint.sh /usr/local/bin/entrypoint.sh
 
-RUN chmod +x /usr/local/bin/stenix /usr/local/bin/entrypoint.sh \
-    && mkdir -p /data /models
+RUN sed -i 's/\r$//' /usr/local/bin/entrypoint.sh && \
+    chmod +x /usr/local/bin/stenix /usr/local/bin/entrypoint.sh && \
+    mkdir -p /data /models
 
 ENV PORT=8080 \
     CONTROL_PORT=9090 \

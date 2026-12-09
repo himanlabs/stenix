@@ -1,8 +1,13 @@
 # Stenix — Lossless Shorthand for AI Agents
 
 Full-stack monorepo containing:
-1. **`gateway/`** — Self-hosted Go reverse proxy, KV-cache-safe deterministic JSON/HTML/code pruner, web safety scanner, hash-only repeat-step tracker, multi-provider router (OpenAI, Anthropic, Gemini, OpenRouter, vLLM), chunked local `llama-server` semantic folder, and embedded SQLite WAL control plane (`:8080` proxy, `:9090` API).
-2. **`ui/`** — Next.js 15 + TypeScript + Tailwind CSS + shadcn/ui landing page, payload sandbox, ROI calculator, and live Control Plane dashboard (`:3000` & `:3000/dashboard`).
+1. **`gateway/`** — Self-hosted Go 1.27 layered MVC reverse proxy (`cmd/stenix`, `internal/{config,model,store,optimizer,pricing,stepcache,control,proxy}`) featuring KV-cache-safe deterministic JSON/HTML/code pruning, web safety scanning, hash-only repeat-step & cache-break detection, multi-provider routing (OpenAI, Anthropic, Gemini, OpenRouter, vLLM), optional local `llama-server` semantic folding, and embedded SQLite WAL control plane (`:8080` proxy, `:9090` API).
+2. **`ui/`** — Next.js 15 + TypeScript + Tailwind CSS + shadcn/ui landing page, payload sandbox, ROI calculator, and live Control Plane dashboard (`lib/`, `components/dashboard/`, `app/dashboard/` on `:3000`).
+
+### Documentation
+- **[Client Guide (Plain English & 5-Min Setup)](docs/CLIENT_GUIDE.md)** — Zero-jargon explanation, request picture, dashboard cheat sheet, and rollout steps.
+- **[Business & Product Overview](docs/BUSINESS_OVERVIEW.md)** — Non-technical business impact, target niches, competitor comparison, commercial pricing, pros/cons.
+- **[Technical Architecture & Ops Guide](docs/TECHNICAL_GUIDE.md)** — Refactored MVC layout, Mermaid architecture/sequence diagrams, pipeline internals, HTTP APIs, env vars, and verification.
 
 ---
 

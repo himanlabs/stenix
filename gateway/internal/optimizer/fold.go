@@ -1,4 +1,4 @@
-package main
+package optimizer
 
 import (
 	"bytes"
@@ -9,21 +9,17 @@ import (
 	"fmt"
 	"net"
 	"net/http"
-	"os"
-	"strconv"
 	"strings"
 	"sync"
 	"time"
 )
 
 const (
-	defaultFoldMinBytes   = 3000
-	defaultFoldChunkSize  = 6
-	defaultFoldKeepRecent = 3
-	maxFoldInputBytes     = 18000
-	maxFoldCacheEntries   = 512
+	maxFoldInputBytes   = 18000
+	maxFoldCacheEntries = 512
 )
 
+// StateFolder compacts stale multi-turn conversation chunks via a local llama-server sidecar.
 type StateFolder struct {
 	enabled    bool
 	minBytes   int
@@ -38,7 +34,7 @@ type StateFolder struct {
 	cacheOrder []string
 }
 
-func NewStateFolder(endpoint string, enabled bool) *StateFolder {
+func NewStateFolder(endpoint, model string, enabled bool, minBytes, chunkSize, keepRecent int) *StateFolder {
 	transport := &http.Transport{
 		MaxIdleConnsPerHost: 16,
 		IdleConnTimeout:     90 * time.Second,
@@ -54,10 +50,18 @@ func NewStateFolder(endpoint string, enabled bool) *StateFolder {
 		targetURL = "http://localhost/v1/chat/completions"
 	}
 
-	minBytes := getEnvInt("FOLD_MIN_BYTES", defaultFoldMinBytes, 256)
-	chunkSize := getEnvInt("FOLD_CHUNK_SIZE", defaultFoldChunkSize, 2)
-	keepRecent := getEnvAnyInt([]string{"STENIX_KEEP_RECENT", "STENO_KEEP_RECENT"}, defaultFoldKeepRecent, 1)
-	model := getEnv("FOLD_MODEL", "local-folder")
+	if minBytes < 256 {
+		minBytes = 3000
+	}
+	if chunkSize < 2 {
+		chunkSize = 6
+	}
+	if keepRecent < 1 {
+		keepRecent = 3
+	}
+	if model == "" {
+		model = "local-folder"
+	}
 
 	return &StateFolder{
 		enabled:    enabled,
@@ -71,47 +75,23 @@ func NewStateFolder(endpoint string, enabled bool) *StateFolder {
 	}
 }
 
-func getEnvInt(key string, fallback int, minVal int) int {
-	return getEnvAnyInt([]string{key}, fallback, minVal)
+func (sf *StateFolder) Enabled() bool {
+	return sf != nil && sf.enabled
 }
 
-func getEnvAnyInt(keys []string, fallback int, minVal int) int {
-	for _, key := range keys {
-		if v := os.Getenv(key); v != "" {
-			if parsed, err := strconv.Atoi(v); err == nil && parsed >= minVal {
-				return parsed
-			}
-		}
-	}
-	return fallback
-}
-
-// FoldHistory compacts stale turns in deterministic, KV-cache-friendly chunks while
-// preserving leading system/developer prompts, recent turns, and tool-call pairing.
+// FoldHistory compacts stale turns in deterministic, tool-pair-safe chunks while preserving
+// leading system/developer prompts, recent turns, and Anthropic strict role alternation.
 func (sf *StateFolder) FoldHistory(ctx context.Context, msgs []any) ([]any, bool) {
-	if !sf.enabled || len(msgs) <= sf.keepRecent+sf.chunkSize {
+	if sf == nil || !sf.enabled || len(msgs) <= sf.keepRecent+sf.chunkSize {
 		return msgs, false
 	}
 
-	startIdx := 0
-	for startIdx < len(msgs) {
-		m, ok := msgs[startIdx].(map[string]any)
-		if !ok {
-			break
-		}
-		role, _ := m["role"].(string)
-		if role != "system" && role != "developer" {
-			break
-		}
-		startIdx++
-	}
-
+	startIdx := countLeadingSystem(msgs)
 	maxEnd := len(msgs) - sf.keepRecent
 	if maxEnd-startIdx < sf.chunkSize {
 		return msgs, false
 	}
 
-	// Align maxEnd backward to a safe turn boundary so we never orphan a tool/tool_result.
 	endIdx := alignSafeBoundaryBackward(msgs, startIdx+sf.chunkSize, maxEnd)
 	if endIdx < 0 || endIdx-startIdx < sf.chunkSize {
 		return msgs, false
@@ -119,26 +99,20 @@ func (sf *StateFolder) FoldHistory(ctx context.Context, msgs []any) ([]any, bool
 
 	var summaries []string
 	pos := startIdx
-	foldedAny := false
-
 	for pos+sf.chunkSize <= endIdx {
 		chunkEnd, chunkJSON := sf.findNextFoldableChunk(msgs, pos, endIdx)
 		if chunkEnd < 0 {
 			break
 		}
-
 		summary, err := sf.getOrSummarize(ctx, chunkJSON)
 		if err != nil || strings.TrimSpace(summary) == "" {
-			// Sub-timeout / sidecar error: keep remaining turns verbatim.
 			break
 		}
-
 		summaries = append(summaries, strings.TrimSpace(summary))
 		pos = chunkEnd
-		foldedAny = true
 	}
 
-	if !foldedAny {
+	if len(summaries) == 0 {
 		return msgs, false
 	}
 
@@ -146,25 +120,35 @@ func (sf *StateFolder) FoldHistory(ctx context.Context, msgs []any) ([]any, bool
 	compacted = append(compacted, msgs[:startIdx]...)
 	compacted = append(compacted, map[string]any{
 		"role":    "user",
-		"content": wrapUntrustedContent("[STENIX COMPACTED STATE SUMMARY]\n" + strings.Join(summaries, "\n")),
+		"content": WrapUntrustedContent("[STENIX COMPACTED STATE SUMMARY]\n" + strings.Join(summaries, "\n")),
 	})
-
-	// Maintain strict user -> assistant alternation (required by Anthropic) if next message is user.
-	if pos < len(msgs) && isUserMessage(msgs[pos]) {
+	if pos < len(msgs) && hasRole(msgs[pos], "user") {
 		compacted = append(compacted, map[string]any{
 			"role":    "assistant",
 			"content": "Acknowledged compacted state.",
 		})
 	}
-
 	compacted = append(compacted, msgs[pos:]...)
 	return compacted, true
 }
 
-func (sf *StateFolder) findNextFoldableChunk(msgs []any, pos int, endIdx int) (int, []byte) {
-	// Walk forward from pos+chunkSize to find the earliest deterministic chunk boundary
-	// that reaches minBytes without splitting a tool_call/tool_result pair.
-	// Prefer landing directly on an assistant message so no synthetic ack is needed.
+func countLeadingSystem(msgs []any) int {
+	i := 0
+	for i < len(msgs) {
+		m, ok := msgs[i].(map[string]any)
+		if !ok {
+			break
+		}
+		role, _ := m["role"].(string)
+		if role != "system" && role != "developer" {
+			break
+		}
+		i++
+	}
+	return i
+}
+
+func (sf *StateFolder) findNextFoldableChunk(msgs []any, pos, endIdx int) (int, []byte) {
 	candidateStart := pos + sf.chunkSize
 	if candidateStart > endIdx {
 		return -1, nil
@@ -177,14 +161,14 @@ func (sf *StateFolder) findNextFoldableChunk(msgs []any, pos int, endIdx int) (i
 		if !isSafeSuffixStart(msgs, c) {
 			continue
 		}
-		b, err := json.Marshal(msgs[pos:c])
+		b, err := MarshalNoEscape(msgs[pos:c])
 		if err != nil {
 			return -1, nil
 		}
 		if len(b) < sf.minBytes {
 			continue
 		}
-		if c < len(msgs) && isAssistantMessage(msgs[c]) {
+		if c < len(msgs) && hasRole(msgs[c], "assistant") {
 			return c, b
 		}
 		if firstPlainUserEnd < 0 {
@@ -199,10 +183,9 @@ func (sf *StateFolder) findNextFoldableChunk(msgs []any, pos int, endIdx int) (i
 	return -1, nil
 }
 
-func alignSafeBoundaryBackward(msgs []any, minIdx int, startFrom int) int {
-	// Prefer landing on an assistant message first so we preserve strict alternation cleanly.
+func alignSafeBoundaryBackward(msgs []any, minIdx, startFrom int) int {
 	for i := startFrom; i >= minIdx; i-- {
-		if isSafeSuffixStart(msgs, i) && isAssistantMessage(msgs[i]) {
+		if isSafeSuffixStart(msgs, i) && hasRole(msgs[i], "assistant") {
 			return i
 		}
 	}
@@ -214,8 +197,6 @@ func alignSafeBoundaryBackward(msgs []any, minIdx int, startFrom int) int {
 	return -1
 }
 
-// isSafeSuffixStart returns true if msgs[idx:] can stand cleanly after a user summary
-// without orphaning any tool / tool_result message.
 func isSafeSuffixStart(msgs []any, idx int) bool {
 	if idx < 0 || idx >= len(msgs) {
 		return false
@@ -234,22 +215,13 @@ func isSafeSuffixStart(msgs []any, idx int) bool {
 	return role == "user" || role == "assistant"
 }
 
-func isAssistantMessage(v any) bool {
+func hasRole(v any, target string) bool {
 	m, ok := v.(map[string]any)
 	if !ok {
 		return false
 	}
 	role, _ := m["role"].(string)
-	return role == "assistant"
-}
-
-func isUserMessage(v any) bool {
-	m, ok := v.(map[string]any)
-	if !ok {
-		return false
-	}
-	role, _ := m["role"].(string)
-	return role == "user"
+	return role == target
 }
 
 func hasToolResultBlock(m map[string]any) bool {
@@ -258,8 +230,7 @@ func hasToolResultBlock(m map[string]any) bool {
 		return false
 	}
 	for _, b := range blocks {
-		block, ok := b.(map[string]any)
-		if ok && block["type"] == "tool_result" {
+		if block, ok := b.(map[string]any); ok && block["type"] == "tool_result" {
 			return true
 		}
 	}
@@ -291,15 +262,13 @@ func (sf *StateFolder) getOrSummarize(ctx context.Context, rawChunk []byte) (str
 	sf.mu.Lock()
 	if _, exists := sf.cache[key]; !exists {
 		if len(sf.cacheOrder) >= maxFoldCacheEntries {
-			evict := sf.cacheOrder[0]
+			delete(sf.cache, sf.cacheOrder[0])
 			sf.cacheOrder = sf.cacheOrder[1:]
-			delete(sf.cache, evict)
 		}
 		sf.cache[key] = cleaned
 		sf.cacheOrder = append(sf.cacheOrder, key)
 	}
 	sf.mu.Unlock()
-
 	return cleaned, nil
 }
 
@@ -325,7 +294,6 @@ func (sf *StateFolder) summarizeWithSidecar(ctx context.Context, transcript stri
 	if err != nil {
 		return "", err
 	}
-
 	req, err := http.NewRequestWithContext(ctx, http.MethodPost, sf.endpoint, bytes.NewReader(bodyBytes))
 	if err != nil {
 		return "", err
@@ -337,7 +305,6 @@ func (sf *StateFolder) summarizeWithSidecar(ctx context.Context, transcript stri
 		return "", err
 	}
 	defer resp.Body.Close()
-
 	if resp.StatusCode != http.StatusOK {
 		return "", fmt.Errorf("sidecar returned status %d", resp.StatusCode)
 	}
