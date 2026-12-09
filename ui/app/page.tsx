@@ -1,5 +1,5 @@
 import Link from "next/link";
-import { GitBranch, Terminal } from "lucide-react";
+import { ArrowRight, GitBranch } from "lucide-react";
 import { Button } from "@/components/ui/button";
 import { HeroSandbox } from "@/components/hero-sandbox";
 import { BentoArchitecture, RoiCalculator } from "@/components/bento-sections";
@@ -55,7 +55,7 @@ export default function HomePage() {
               asChild
               size="sm"
               variant="outline"
-              className="hidden border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08] sm:inline-flex"
+              className="border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08]"
             >
               <a href={GITHUB_URL} target="_blank" rel="noreferrer">
                 <GitBranch className="mr-1.5 h-3.5 w-3.5" />
@@ -65,12 +65,12 @@ export default function HomePage() {
             <Button
               asChild
               size="sm"
-              className="bg-white text-zinc-950 hover:bg-zinc-200"
+              className="bg-indigo-500 font-medium text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400"
             >
-              <Link href="/dashboard">
-                <Terminal className="mr-1.5 h-3.5 w-3.5" />
-                Live Dashboard
-              </Link>
+              <a href="#onboarding">
+                5-Min Setup
+                <ArrowRight className="ml-1.5 h-3.5 w-3.5" />
+              </a>
             </Button>
           </div>
         </div>
@@ -101,7 +101,7 @@ export default function HomePage() {
               GitHub Repository
             </a>
             <Link href="/dashboard" className="transition hover:text-zinc-300">
-              Control Plane
+              Dashboard Demo
             </Link>
             <a href="#onboarding" className="transition hover:text-zinc-300">
               Setup Guide

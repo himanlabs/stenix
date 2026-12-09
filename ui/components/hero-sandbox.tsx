@@ -1,11 +1,11 @@
 "use client";
 
 import { useState } from "react";
-import Link from "next/link";
 import {
   ArrowRight,
   Check,
   Copy,
+  GitBranch,
   ShieldCheck,
   Sparkles,
   Terminal,
@@ -15,6 +15,9 @@ import { Badge } from "@/components/ui/badge";
 import { Button } from "@/components/ui/button";
 import { Card } from "@/components/ui/card";
 import { Tabs, TabsContent, TabsList, TabsTrigger } from "@/components/ui/tabs";
+
+const GITHUB_URL =
+  process.env.NEXT_PUBLIC_GITHUB_URL || "https://github.com/himanlabs/stenix";
 
 const PRESETS = {
   dom: {
@@ -203,7 +206,10 @@ export function HeroSandbox() {
                 variant="outline"
                 className="border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08]"
               >
-                <Link href="/dashboard">Open Live Control Plane</Link>
+                <a href={GITHUB_URL} target="_blank" rel="noreferrer">
+                  <GitBranch className="mr-2 h-4 w-4" />
+                  Star on GitHub
+                </a>
               </Button>
             </div>
 

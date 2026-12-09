@@ -397,12 +397,14 @@ docker compose up -d --build`;
               <p className="mt-2 flex items-center gap-1.5 text-xs text-zinc-400">
                 <Terminal className="h-3.5 w-3.5 text-indigo-400" />
                 <span>
-                  Shadow Mode forwards your raw payloads untouched while logging model-aware
-                  savings & cache hits to{" "}
+                  Shadow Mode forwards raw payloads untouched while logging savings &amp; cache
+                  hits to your local gateway dashboard ({" "}
+                  <code className="font-mono text-indigo-300">http://localhost:9090/dashboard</code>{" "}
+                  or{" "}
                   <Link href="/dashboard" className="text-indigo-300 underline">
-                    /dashboard
+                    preview demo
                   </Link>
-                  .
+                  ).
                 </span>
               </p>
             </div>
