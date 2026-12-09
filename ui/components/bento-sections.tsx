@@ -19,44 +19,44 @@ export function BentoArchitecture() {
   const features = [
     {
       icon: Layers,
-      tag: "stenix-cache",
+      tag: "prefix-lock",
       title: "KV-Cache Prefix Locking",
-      desc: "Canonicalizes tool schemas (keeping JSON Schema properties intact) and prunes tool results deterministically on arrival so historical turns stay byte-immutable across Anthropic, OpenAI, and Gemini.",
+      desc: "Canonicalizes tool schemas (preserving JSON properties:{}, required:[], and cache_control) and prunes tool outputs once on arrival so historical turns stay byte-immutable across OpenAI, Anthropic, and Gemini.",
       span: "lg:col-span-7",
-    },
-    {
-      icon: FileCode2,
-      tag: "stenix-engine",
-      title: "Multi-LLM DOM, JSON & Code Pruner",
-      desc: "Supports OpenAI Chat/Responses, Anthropic Messages, and Gemini. Strips <script>, <style>, <svg>, and null JSON keys while preserving <input/> controls and code indentation.",
-      span: "lg:col-span-5",
-    },
-    {
-      icon: Cpu,
-      tag: "stenix-fold",
-      title: "Chunked Semantic State Folding",
-      desc: "Folds stale history in deterministic, tool-pair-safe chunks via local Qwen2.5-1.5B with an in-memory hash cache, preserving strict role alternation and recent verbatim turns.",
-      span: "lg:col-span-5",
     },
     {
       icon: ShieldAlert,
-      tag: "fail-open",
-      title: "48-Hour Shadow Mode & Circuit Breaker",
-      desc: "Audit exact dollar savings in read-only Shadow Mode before mutating live traffic. Built-in fail-open circuit breaker guarantees zero agent downtime.",
-      span: "lg:col-span-7",
+      tag: "web-safety",
+      title: "Web Safety & Visibility Scanner",
+      desc: "Detects and drops hidden DOM traps (hidden, display:none, opacity:0, color:transparent, transform:scale(0)), strips zero-width Unicode chars, fails closed on unclosed hidden tags, and adds optional <untrusted_web_content> wrapping.",
+      span: "lg:col-span-5",
     },
     {
       icon: Activity,
-      tag: "stenix-proxy",
-      title: "Zero-Buffer SSE Token Streaming",
-      desc: "Written in pure Go with FlushInterval: -1 so streaming chunks forward to your users with zero added TTFT latency.",
+      tag: "step-cache",
+      title: "Cache-Break & Repeat Detectors",
+      desc: "Tracks session-scoped SHA-256 workflow hashes to flag identical repeat steps (call_id normalized) and alerts immediately on app-side system_drift, tools_drift, and prefix_mutation cache killers.",
+      span: "lg:col-span-5",
+    },
+    {
+      icon: FileCode2,
+      tag: "multi-llm",
+      title: "Multi-Provider DOM, JSON & Code Pruner",
+      desc: "Simultaneous /openai, /anthropic, /gemini, and /openrouter routing. Strips scripts, SVGs, and null keys in <1 ms while keeping <input/> selectors (STENIX_KEEP_ATTRS), exact 64-bit integers, and <pre> indentation.",
+      span: "lg:col-span-7",
+    },
+    {
+      icon: Cpu,
+      tag: "canary-wilson",
+      title: "Per-Task Canary & CSV/JSON Exports",
+      desc: "Routes whole X-Stenix-Task workflows deterministically across Shadow and Active arms, monitors task outcomes via POST /api/outcome with 95% Wilson CI rollback alerts, and exports audit CSV/JSON reports.",
       span: "lg:col-span-6",
     },
     {
       icon: Lock,
       tag: "sovereign-vpc",
-      title: "Single Container, Zero Egress",
-      desc: "Deploys inside your AWS, GCP, or Azure VPC via Docker Compose with embedded SQLite telemetry. Customer PII and proprietary code never touch third-party servers.",
+      title: "Zero-Egress Privacy & Fail-Open Safety",
+      desc: "Deploys inside your VPC with embedded SQLite WAL storing counts and hashes only—never prompt text. Unbuffered SSE streaming (FlushInterval: -1), X-Stenix-Key auth, and panic-safe fail-open circuit breaker.",
       span: "lg:col-span-6",
     },
   ];
@@ -69,7 +69,7 @@ export function BentoArchitecture() {
             variant="outline"
             className="border-white/15 bg-white/[0.03] font-mono text-xs text-zinc-300"
           >
-            4-STAGE DATA PLANE
+            GATEWAY CAPABILITIES
           </Badge>
           <h2 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
             Engineered to shrink context without touching accuracy.
@@ -86,10 +86,10 @@ export function BentoArchitecture() {
             return (
               <Card
                 key={f.tag}
-                className={`${f.span} group relative overflow-hidden border-white/[0.08] bg-zinc-950/70 p-6 transition hover:border-emerald-500/30`}
+                className={`${f.span} group relative overflow-hidden border-white/[0.08] bg-[#0b0d14]/80 p-6 transition hover:border-indigo-400/35`}
               >
                 <div className="flex items-center justify-between">
-                  <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-emerald-400">
+                  <div className="flex h-10 w-10 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-indigo-400">
                     <Icon className="h-5 w-5" />
                   </div>
                   <span className="font-mono text-xs text-zinc-500">{f.tag}</span>
@@ -106,14 +106,13 @@ export function BentoArchitecture() {
 }
 
 export function RoiCalculator() {
-  const [monthlySpend, setMonthlySpend] = useState([25000]);
+  const [monthlySpend, setMonthlySpend] = useState([10000]);
   const [avgTurns, setAvgTurns] = useState([14]);
   const [auditOpen, setAuditOpen] = useState(false);
 
   const savingsRate = Math.min(0.64, 0.36 + avgTurns[0] * 0.012);
-  const grossSaved = Math.round(monthlySpend[0] * savingsRate);
-  const stenixFee = Math.min(2500, Math.round(299 + grossSaved * 0.1));
-  const netProfit = Math.max(0, grossSaved - stenixFee);
+  const estMonthlySaved = Math.round(monthlySpend[0] * savingsRate);
+  const annualSaved = estMonthlySaved * 12;
 
   return (
     <section id="calculator" className="border-b border-white/[0.08] py-24">
@@ -121,13 +120,16 @@ export function RoiCalculator() {
         <div className="text-center">
           <Badge
             variant="outline"
-            className="border-emerald-500/30 bg-emerald-500/10 font-mono text-xs text-emerald-300"
+            className="border-indigo-400/30 bg-indigo-500/10 font-mono text-xs text-indigo-300"
           >
-            SELF-FUNDING ROI
+            OPEN-SOURCE ROI ESTIMATOR
           </Badge>
           <h2 className="mt-4 text-3xl font-semibold tracking-tight text-white sm:text-4xl">
-            Model your inference margin expansion
+            Estimate how much API budget your agents keep
           </h2>
+          <p className="mt-3 text-sm text-zinc-400">
+            100% free &amp; self-hosted under Apache 2.0 — you keep every dollar saved.
+          </p>
         </div>
 
         <Card className="mt-12 grid gap-8 border-white/10 bg-zinc-950/90 p-8 md:grid-cols-12">
@@ -142,9 +144,9 @@ export function RoiCalculator() {
               <Slider
                 value={monthlySpend}
                 onValueChange={setMonthlySpend}
-                min={5000}
-                max={150000}
-                step={2500}
+                min={500}
+                max={100000}
+                step={500}
               />
             </div>
 
@@ -159,27 +161,26 @@ export function RoiCalculator() {
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-emerald-500/20 bg-emerald-950/15 p-6 md:col-span-5">
+          <div className="flex flex-col justify-between rounded-xl border border-indigo-400/25 bg-indigo-950/20 p-6 md:col-span-5">
             <div>
-              <div className="font-mono text-xs uppercase text-emerald-300">
-                Net Monthly Savings Kept
+              <div className="font-mono text-xs uppercase text-indigo-300">
+                Estimated Monthly Savings Kept (100%)
               </div>
               <div className="mt-2 font-mono text-4xl font-semibold text-white tabular-nums">
-                +${netProfit.toLocaleString()}
+                +${estMonthlySaved.toLocaleString()}
                 <span className="text-base font-normal text-zinc-400">/mo</span>
               </div>
               <p className="mt-2 text-xs text-zinc-400">
-                Gross API reduction of{" "}
-                <span className="text-zinc-200">${grossSaved.toLocaleString()}/mo</span> minus{" "}
-                <span className="text-zinc-200">${stenixFee.toLocaleString()}/mo</span> Stenix Pro.
+                ~<span className="text-zinc-200">${annualSaved.toLocaleString()}/yr</span> retained
+                on your own infrastructure • <span className="text-sky-300">$0 Stenix fees</span>.
               </p>
             </div>
 
             <Button
               onClick={() => setAuditOpen(true)}
-              className="mt-6 w-full bg-emerald-400 font-medium text-zinc-950 hover:bg-emerald-300"
+              className="mt-6 w-full bg-indigo-500 font-medium text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400"
             >
-              Deploy Shadow Audit
+              Launch Guided Setup
             </Button>
           </div>
         </Card>
@@ -190,7 +191,7 @@ export function RoiCalculator() {
         onClose={() => setAuditOpen(false)}
         monthlySpend={monthlySpend[0]}
         avgTurns={avgTurns[0]}
-        estGrossSaved={grossSaved}
+        estGrossSaved={estMonthlySaved}
       />
     </section>
   );

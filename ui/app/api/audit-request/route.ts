@@ -7,6 +7,7 @@ interface AuditRequestBody {
   monthlySpend?: number;
   avgTurns?: number;
   deployment?: string;
+  plan?: string;
 }
 
 export async function POST(req: Request) {
@@ -18,6 +19,7 @@ export async function POST(req: Request) {
     const monthlySpend = Number(body.monthlySpend || 25000);
     const avgTurns = Number(body.avgTurns || 14);
     const deployment = body.deployment === "cloud" ? "cloud" : "vpc";
+    const plan = (body.plan || "shadow-audit").trim();
 
     if (!email || !email.includes("@")) {
       return NextResponse.json(
@@ -41,6 +43,7 @@ export async function POST(req: Request) {
           monthlySpend,
           avgTurns,
           deployment,
+          plan,
           createdAt: new Date().toISOString(),
         }),
       }).catch(() => {});
@@ -52,6 +55,7 @@ export async function POST(req: Request) {
       email,
       provider,
       deployment,
+      plan,
     });
   } catch {
     return NextResponse.json(

@@ -6,16 +6,16 @@ const inter = Inter({ subsets: ["latin"], variable: "--font-sans" });
 const jetbrainsMono = JetBrains_Mono({ subsets: ["latin"], variable: "--font-mono" });
 
 export const metadata: Metadata = {
-  title: "Stenix — Lossless Shorthand for AI Agents",
+  title: "Stenix — Cheaper, Safer Autonomous AI Agents in <1ms",
   description:
-    "Drop-in, self-hosted Go reverse proxy that cuts multi-turn LLM token bills by 40–65% in under 1ms without breaking prompt caches.",
+    "Self-hosted Go gateway for OpenAI, Anthropic, Gemini, and OpenRouter. Shrinks DOM/JSON bloat without breaking prompt caches, strips hidden webpage prompt injections, and verifies ROI in 48-hour Shadow Mode.",
 };
 
 export default function RootLayout({ children }: { children: React.ReactNode }) {
   return (
     <html lang="en" className="dark">
       <body
-        className={`${inter.variable} ${jetbrainsMono.variable} min-h-screen bg-[#060608] font-sans text-zinc-100 antialiased selection:bg-emerald-500/30 selection:text-emerald-200`}
+        className={`${inter.variable} ${jetbrainsMono.variable} min-h-screen bg-[#07080d] font-sans text-zinc-100 antialiased selection:bg-indigo-500/30 selection:text-indigo-200`}
       >
         {children}
       </body>

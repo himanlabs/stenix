@@ -69,7 +69,7 @@ export function RequestsTable({ rows }: RequestsTableProps) {
                       variant="outline"
                       className={
                         r.mode === "ACTIVE"
-                          ? "border-emerald-500/30 bg-emerald-500/10 font-mono text-[11px] text-emerald-300"
+                          ? "border-indigo-400/35 bg-indigo-500/15 font-mono text-[11px] text-indigo-300"
                           : "border-sky-500/30 bg-sky-500/10 font-mono text-[11px] text-sky-300"
                       }
                     >
@@ -82,12 +82,12 @@ export function RequestsTable({ rows }: RequestsTableProps) {
                   </TableCell>
                   <TableCell className="font-mono text-xs text-zinc-300">{r.path}</TableCell>
                   <TableCell className="font-mono text-xs text-zinc-400 tabular-nums">
-                    {r.orig_bytes}B → <span className="text-emerald-300">{r.pruned_bytes}B</span>
+                    {r.orig_bytes}B → <span className="text-sky-300">{r.pruned_bytes}B</span>
                   </TableCell>
                   <TableCell className="font-mono text-xs text-zinc-400 tabular-nums">
                     {r.prompt_tokens ? `${r.prompt_tokens} (${r.cached_tokens ?? 0} cached)` : "—"}
                   </TableCell>
-                  <TableCell className="font-mono text-xs font-medium text-emerald-400 tabular-nums">
+                  <TableCell className="font-mono text-xs font-medium text-indigo-300 tabular-nums">
                     +{r.tokens_saved} tok{" "}
                     <span className="text-zinc-400">(~${savedUsd.toFixed(4)})</span>
                   </TableCell>

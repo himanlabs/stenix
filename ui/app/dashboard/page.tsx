@@ -34,8 +34,8 @@ export default function ControlPlaneDashboard() {
   }, [autoRefresh, refresh]);
 
   return (
-    <div className="min-h-screen bg-[#060608] text-zinc-100">
-      <header className="border-b border-white/[0.08] bg-zinc-950/80 px-6 py-4 backdrop-blur-md">
+    <div className="min-h-screen bg-[#07080d] text-zinc-100">
+      <header className="border-b border-white/[0.08] bg-[#0b0d14]/85 px-6 py-4 backdrop-blur-md">
         <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
           <div className="flex items-center gap-4">
             <Button asChild variant="ghost" size="sm" className="text-zinc-400 hover:text-white">
@@ -45,7 +45,7 @@ export default function ControlPlaneDashboard() {
               </Link>
             </Button>
             <div className="flex items-center gap-2.5">
-              <div className="flex h-7 w-7 items-center justify-center rounded-md border border-emerald-400/30 bg-emerald-400/10 font-mono text-xs font-bold text-emerald-300">
+              <div className="flex h-7 w-7 items-center justify-center rounded-md border border-indigo-400/35 bg-indigo-500/15 font-mono text-xs font-bold text-indigo-300">
                 S/
               </div>
               <h1 className="text-base font-semibold text-white">Stenix Control Plane</h1>
@@ -54,7 +54,7 @@ export default function ControlPlaneDashboard() {
               variant="outline"
               className={
                 connected
-                  ? "border-emerald-500/30 bg-emerald-500/10 font-mono text-xs text-emerald-300"
+                  ? "border-indigo-400/35 bg-indigo-500/15 font-mono text-xs text-indigo-300"
                   : "border-amber-500/30 bg-amber-500/10 font-mono text-xs text-amber-300"
               }
             >

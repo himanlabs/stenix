@@ -26,9 +26,9 @@ export function KpiGrid({ stats }: KpiGridProps) {
         </div>
       </Card>
 
-      <Card className="border-white/[0.08] bg-zinc-950/80 p-5">
+      <Card className="border-white/[0.08] bg-[#0b0d14]/85 p-5">
         <div className="font-mono text-xs text-zinc-400">EST. MODEL-AWARE SAVINGS</div>
-        <div className="mt-2 font-mono text-3xl font-semibold text-emerald-400 tabular-nums">
+        <div className="mt-2 font-mono text-3xl font-semibold text-indigo-300 tabular-nums">
           ~${(stats?.est_dollars_saved ?? 0).toFixed(4)}
         </div>
         <div className="mt-1 text-xs text-zinc-500">
@@ -54,7 +54,7 @@ export function KpiGrid({ stats }: KpiGridProps) {
         <div className="mt-2 font-mono text-3xl font-semibold text-white tabular-nums">
           {(stats?.reduction_pct ?? 0).toFixed(1)}%
         </div>
-        <div className="mt-1 flex items-center gap-1 text-xs text-emerald-400">
+        <div className="mt-1 flex items-center gap-1 text-xs text-indigo-300">
           <ShieldCheck className="h-3.5 w-3.5" />
           <span>{(stats?.avg_overhead_ms ?? 0).toFixed(1)} ms avg • Fail-open armed</span>
         </div>
