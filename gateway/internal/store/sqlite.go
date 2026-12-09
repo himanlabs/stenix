@@ -96,47 +96,12 @@ func migrateSchema(db *sql.DB) error {
 		ts TEXT NOT NULL,
 		task_hash TEXT NOT NULL,
 		success INTEGER NOT NULL
-	);`
-	if _, err := db.Exec(schema); err != nil {
-		return err
-	}
-
-	migrations := []string{
-		`ALTER TABLE metrics ADD COLUMN req_id TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE metrics ADD COLUMN provider TEXT NOT NULL DEFAULT 'unknown'`,
-		`ALTER TABLE metrics ADD COLUMN model TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE metrics ADD COLUMN task_hash TEXT NOT NULL DEFAULT ''`,
-		`ALTER TABLE metrics ADD COLUMN prompt_tokens INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN cached_tokens INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN cache_creation_tokens INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN completion_tokens INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN billed_usd REAL NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN pruning_saved_usd REAL NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN cache_saved_usd REAL NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN hidden_found INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN hidden_dropped INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN invisible_chars INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN suspicious_phrases INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN fallbacks INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN repeat_step INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN repeat_saved_usd REAL NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN cache_breaks INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN system_drift INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN tools_drift INTEGER NOT NULL DEFAULT 0`,
-		`ALTER TABLE metrics ADD COLUMN prefix_mutation INTEGER NOT NULL DEFAULT 0`,
-	}
-	for _, stmt := range migrations {
-		if _, err := db.Exec(stmt); err != nil {
-			if !strings.Contains(strings.ToLower(err.Error()), "duplicate column") {
-				return err
-			}
-		}
-	}
-
-	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_metrics_req_id ON metrics(req_id)`)
-	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_metrics_task_hash ON metrics(task_hash)`)
-	_, _ = db.Exec(`CREATE INDEX IF NOT EXISTS idx_outcomes_task_hash ON outcomes(task_hash)`)
-	return nil
+	);
+	CREATE INDEX IF NOT EXISTS idx_metrics_req_id ON metrics(req_id);
+	CREATE INDEX IF NOT EXISTS idx_metrics_task_hash ON metrics(task_hash);
+	CREATE INDEX IF NOT EXISTS idx_outcomes_task_hash ON outcomes(task_hash);`
+	_, err := db.Exec(schema)
+	return err
 }
 
 func ShortHash(s string) string {

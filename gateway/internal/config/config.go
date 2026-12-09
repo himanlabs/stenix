@@ -81,10 +81,7 @@ func Load() Config {
 		cacheMode = CacheModePrefixLock
 	}
 
-	canaryPct := EnvInt("STENIX_CANARY_PCT", 0, 0)
-	if canaryPct > 100 {
-		canaryPct = 100
-	}
+	canaryPct := min(EnvInt("STENIX_CANARY_PCT", 0, 0), 100)
 
 	maxBody := DefaultMaxBodyBytes
 	if v := os.Getenv("MAX_BODY_BYTES"); v != "" {
