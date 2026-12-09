@@ -9,6 +9,8 @@ import {
   OnboardingSection,
   RolloutSection,
 } from "@/components/landing/saas-sections";
+import { PipelineAnimationSection } from "@/components/landing/pipeline-animation";
+import { DashboardShowcaseSection } from "@/components/landing/dashboard-showcase";
 
 const GITHUB_URL =
   process.env.NEXT_PUBLIC_GITHUB_URL || "https://github.com/himanlabs/stenix";
@@ -27,23 +29,23 @@ export default function HomePage() {
           </Link>
 
           <nav className="hidden items-center gap-6 text-sm text-zinc-400 lg:flex">
+            <a href="#live-flow" className="transition hover:text-white">
+              Live Flow
+            </a>
             <a href="#how-it-works" className="transition hover:text-white">
               How It Works
             </a>
             <a href="#architecture" className="transition hover:text-white">
               Features
             </a>
+            <a href="#dashboard-preview" className="transition hover:text-white">
+              Dashboard
+            </a>
             <a href="#niches" className="transition hover:text-white">
               Who It&apos;s For
             </a>
-            <a href="#compare" className="transition hover:text-white">
-              Compare
-            </a>
             <a href="#onboarding" className="transition hover:text-white">
               Setup Guide
-            </a>
-            <a href="#calculator" className="transition hover:text-white">
-              Estimator
             </a>
             <a href="#faq" className="transition hover:text-white">
               FAQ
@@ -78,8 +80,10 @@ export default function HomePage() {
 
       <main>
         <HeroSandbox />
+        <PipelineAnimationSection />
         <RolloutSection />
         <BentoArchitecture />
+        <DashboardShowcaseSection />
         <NichesAndCompareSection />
         <RoiCalculator />
         <OnboardingSection />
