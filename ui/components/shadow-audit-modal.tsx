@@ -161,9 +161,9 @@ docker compose up -d --build`;
           </button>
         </div>
 
-        <div className="grid gap-6 p-6 lg:grid-cols-12">
+        <div className="grid gap-6 p-4 sm:p-6 lg:grid-cols-12">
           {/* Left: Onboarding Form */}
-          <div className="lg:col-span-5">
+          <div className="min-w-0 lg:col-span-5">
             {auditId ? (
               <div className="rounded-xl border border-indigo-400/30 bg-indigo-950/25 p-5">
                 <div className="flex items-center gap-2 text-indigo-300">
@@ -318,7 +318,7 @@ docker compose up -d --build`;
           </div>
 
           {/* Right: 3-Step Live Docker Quickstart */}
-          <div className="space-y-4 rounded-xl border border-white/10 bg-zinc-950/90 p-5 lg:col-span-7">
+          <div className="min-w-0 space-y-4 rounded-xl border border-white/10 bg-zinc-950/90 p-4 sm:p-5 lg:col-span-7">
             <div className="flex items-center justify-between">
               <div className="flex items-center gap-2 text-sm font-medium text-white">
                 <Server className="h-4 w-4 text-indigo-400" />

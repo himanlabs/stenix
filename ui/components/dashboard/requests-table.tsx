@@ -27,11 +27,12 @@ function formatSafetySummary(r: MetricEvent): string | null {
 export function RequestsTable({ rows }: RequestsTableProps) {
   return (
     <Card className="mt-8 overflow-hidden border-white/[0.08] bg-zinc-950/80">
-      <div className="border-b border-white/[0.08] px-6 py-4">
+      <div className="flex items-center justify-between border-b border-white/[0.08] px-4 py-4 sm:px-6">
         <h2 className="text-sm font-medium text-white">Recent Intercepted Requests</h2>
+        <span className="font-mono text-[11px] text-zinc-500 sm:hidden">Swipe →</span>
       </div>
 
-      <Table>
+      <Table className="min-w-[920px]">
         <TableHeader>
           <TableRow className="border-white/[0.08] hover:bg-transparent">
             <TableHead className="font-mono text-xs text-zinc-400">TIME</TableHead>

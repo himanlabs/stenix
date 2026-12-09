@@ -58,10 +58,10 @@ export function RolloutSection() {
   ];
 
   return (
-    <section id="how-it-works" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-7xl px-6">
+    <section id="how-it-works" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
-          <div className="max-w-2xl">
+          <div className="min-w-0 max-w-2xl">
             <Badge
               variant="outline"
               className="border-indigo-400/30 bg-indigo-500/10 font-mono text-xs text-indigo-300"
@@ -181,8 +181,8 @@ export function NichesAndCompareSection() {
   ];
 
   return (
-    <section id="niches" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-7xl px-6">
+    <section id="niches" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         {/* Target Niches */}
         <div className="flex flex-col justify-between gap-4 md:flex-row md:items-end">
           <div className="max-w-2xl">
@@ -208,9 +208,9 @@ export function NichesAndCompareSection() {
             return (
               <Card
                 key={n.title}
-                className="border-white/[0.08] bg-[#0b0d14]/80 p-6 transition hover:border-indigo-400/35"
+                className="min-w-0 border-white/[0.08] bg-[#0b0d14]/80 p-5 transition hover:border-indigo-400/35 sm:p-6"
               >
-                <div className="flex items-start justify-between gap-4">
+                <div className="flex flex-wrap items-center justify-between gap-2">
                   <div className="flex h-10 w-10 shrink-0 items-center justify-center rounded-lg border border-white/10 bg-white/[0.04] text-indigo-400">
                     <Icon className="h-5 w-5" />
                   </div>
@@ -237,7 +237,25 @@ export function NichesAndCompareSection() {
             </h3>
           </div>
 
-          <Card className="mt-8 overflow-hidden border-white/[0.08] bg-zinc-950/80">
+          {/* Mobile Stacked Comparison Cards */}
+          <div className="mt-6 grid gap-3 md:hidden">
+            {rows.map((r) => (
+              <Card key={r.alt} className="border-white/[0.08] bg-zinc-950/80 p-4">
+                <div className="text-sm font-semibold text-white">{r.alt}</div>
+                <div className="mt-2 font-mono text-[11px] uppercase text-zinc-500">
+                  Typical Approach
+                </div>
+                <p className="mt-0.5 text-xs text-zinc-400">{r.focus}</p>
+                <div className="mt-3 font-mono text-[11px] uppercase text-indigo-300">
+                  Stenix Advantage
+                </div>
+                <p className="mt-0.5 text-xs leading-relaxed text-zinc-200">{r.diff}</p>
+              </Card>
+            ))}
+          </div>
+
+          {/* Desktop Comparison Table */}
+          <Card className="mt-8 hidden overflow-hidden border-white/[0.08] bg-zinc-950/80 md:block">
             <div className="overflow-x-auto">
               <table className="w-full text-left text-sm">
                 <thead className="border-b border-white/[0.08] bg-white/[0.02] font-mono text-xs uppercase text-zinc-400">
@@ -349,10 +367,10 @@ curl "http://localhost:9090/api/report?format=csv" -o stenix-audit.csv`;
   };
 
   return (
-    <section id="onboarding" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-7xl px-6">
+    <section id="onboarding" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
-          <div className="max-w-2xl">
+          <div className="min-w-0 max-w-2xl">
             <Badge
               variant="outline"
               className="border-indigo-400/30 bg-indigo-500/10 font-mono text-xs text-indigo-300"
@@ -375,10 +393,10 @@ curl "http://localhost:9090/api/report?format=csv" -o stenix-audit.csv`;
           </Button>
         </div>
 
-        <Card className="mt-10 border-white/10 bg-zinc-950/90 p-6 lg:p-8">
+        <Card className="mt-10 border-white/10 bg-zinc-950/90 p-4 sm:p-6 lg:p-8">
           {/* Interactive Pickers */}
           <div className="grid gap-6 border-b border-white/[0.08] pb-6 lg:grid-cols-12">
-            <div className="lg:col-span-5">
+            <div className="min-w-0 lg:col-span-5">
               <div className="mb-2 font-mono text-xs uppercase text-zinc-400">
                 1. Choose AI Provider
               </div>
@@ -400,7 +418,7 @@ curl "http://localhost:9090/api/report?format=csv" -o stenix-audit.csv`;
               </div>
             </div>
 
-            <div className="lg:col-span-7">
+            <div className="min-w-0 lg:col-span-7">
               <div className="mb-2 font-mono text-xs uppercase text-zinc-400">
                 2. Choose Rollout Stage
               </div>
@@ -425,8 +443,8 @@ curl "http://localhost:9090/api/report?format=csv" -o stenix-audit.csv`;
           </div>
 
           {/* 3 Copyable Onboarding Steps */}
-          <div className="mt-6 grid gap-5 lg:grid-cols-3">
-            <div className="rounded-xl border border-white/[0.08] bg-black/40 p-4">
+          <div className="mt-6 grid gap-4 sm:gap-5 lg:grid-cols-3">
+            <div className="min-w-0 rounded-xl border border-white/[0.08] bg-black/40 p-4">
               <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-zinc-400">
                 <span>STEP 1 • gateway/.env</span>
                 <button
@@ -447,7 +465,7 @@ curl "http://localhost:9090/api/report?format=csv" -o stenix-audit.csv`;
               </pre>
             </div>
 
-            <div className="rounded-xl border border-white/[0.08] bg-black/40 p-4">
+            <div className="min-w-0 rounded-xl border border-white/[0.08] bg-black/40 p-4">
               <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-zinc-400">
                 <span>STEP 2 • POINT YOUR AGENT SDK</span>
                 <button
@@ -473,7 +491,7 @@ curl "http://localhost:9090/api/report?format=csv" -o stenix-audit.csv`;
               </p>
             </div>
 
-            <div className="rounded-xl border border-white/[0.08] bg-black/40 p-4">
+            <div className="min-w-0 rounded-xl border border-white/[0.08] bg-black/40 p-4">
               <div className="mb-2 flex items-center justify-between font-mono text-[11px] text-zinc-400">
                 <span>STEP 3 • VERIFY &amp; EXPORT</span>
                 <button
@@ -530,8 +548,8 @@ export function FaqSection({ githubUrl }: { githubUrl: string }) {
   ];
 
   return (
-    <section id="faq" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-5xl px-6">
+    <section id="faq" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-5xl px-4 sm:px-6">
         <div className="text-center">
           <Badge
             variant="outline"

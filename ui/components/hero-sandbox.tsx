@@ -120,20 +120,20 @@ export function HeroSandbox() {
   };
 
   return (
-    <section className="relative overflow-hidden border-b border-white/[0.08] pt-20 pb-20">
+    <section className="relative overflow-hidden border-b border-white/[0.08] pt-12 pb-16 sm:pt-20 sm:pb-20">
       <div className="hero-glow pointer-events-none absolute inset-0" />
       <div className="bg-dot-grid pointer-events-none absolute inset-0 opacity-60" />
 
-      <div className="relative mx-auto max-w-7xl px-6">
-        <div className="grid items-center gap-12 lg:grid-cols-12">
+      <div className="relative mx-auto max-w-7xl px-4 sm:px-6">
+        <div className="grid items-center gap-10 lg:grid-cols-12 lg:gap-12">
           {/* Left Column: Value Proposition */}
-          <div className="lg:col-span-6">
-            <div className="mb-6 inline-flex items-center gap-2 rounded-full border border-indigo-400/25 bg-indigo-500/10 px-3.5 py-1 text-xs font-medium text-indigo-300">
-              <Sparkles className="h-3.5 w-3.5" />
-              <span>Free &amp; Open-Source (Apache 2.0) • Zero Data Egress</span>
+          <div className="min-w-0 lg:col-span-6">
+            <div className="mb-5 inline-flex max-w-full items-center gap-2 rounded-full border border-indigo-400/25 bg-indigo-500/10 px-3 py-1 text-[11px] font-medium text-indigo-300 sm:mb-6 sm:px-3.5 sm:text-xs">
+              <Sparkles className="h-3.5 w-3.5 shrink-0" />
+              <span className="truncate">Free &amp; Open-Source (Apache 2.0) • Zero Data Egress</span>
             </div>
 
-            <h1 className="text-4xl font-semibold tracking-tight text-white sm:text-5xl lg:text-6xl sm:leading-[1.08]">
+            <h1 className="text-3xl font-semibold tracking-tight text-white sm:text-5xl lg:text-6xl sm:leading-[1.08]">
               Cheaper, safer{" "}
               <span className="bg-gradient-to-r from-indigo-300 via-sky-200 to-violet-300 bg-clip-text text-transparent">
                 autonomous agents.
@@ -167,8 +167,8 @@ export function HeroSandbox() {
                   </button>
                 ))}
               </div>
-              <div className="flex items-center justify-between rounded-xl border border-white/10 bg-zinc-900/80 px-4 py-3 font-mono text-xs text-zinc-300 backdrop-blur-md">
-                <div className="flex items-center gap-2.5 overflow-x-auto">
+              <div className="flex min-w-0 items-center justify-between rounded-xl border border-white/10 bg-zinc-900/80 px-3.5 py-3 font-mono text-xs text-zinc-300 backdrop-blur-md sm:px-4">
+                <div className="flex min-w-0 flex-1 items-center gap-2.5 overflow-x-auto">
                   <Terminal className="h-4 w-4 shrink-0 text-indigo-400" />
                   <span className="whitespace-nowrap text-indigo-200">
                     {SDK_ROUTES[sdkKey].cmd}
@@ -189,11 +189,11 @@ export function HeroSandbox() {
             </div>
 
             {/* CTAs */}
-            <div className="mt-8 flex flex-wrap items-center gap-3">
+            <div className="mt-8 flex flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center">
               <Button
                 asChild
                 size="lg"
-                className="bg-indigo-500 font-medium text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400"
+                className="w-full bg-indigo-500 font-medium text-white shadow-lg shadow-indigo-500/20 hover:bg-indigo-400 sm:w-auto"
               >
                 <a href="#onboarding">
                   5-Min Setup Guide
@@ -204,7 +204,7 @@ export function HeroSandbox() {
                 asChild
                 size="lg"
                 variant="outline"
-                className="border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08]"
+                className="w-full border-white/15 bg-white/[0.03] text-zinc-200 hover:bg-white/[0.08] sm:w-auto"
               >
                 <a href={GITHUB_URL} target="_blank" rel="noreferrer">
                   <GitBranch className="mr-2 h-4 w-4" />
@@ -214,30 +214,30 @@ export function HeroSandbox() {
             </div>
 
             {/* Trust Strip */}
-            <div className="mt-10 grid grid-cols-3 gap-6 border-t border-white/[0.08] pt-6">
+            <div className="mt-8 grid grid-cols-3 gap-3 border-t border-white/[0.08] pt-6 sm:mt-10 sm:gap-6">
               <div>
-                <div className="font-mono text-2xl font-semibold tabular-nums text-white">
+                <div className="font-mono text-lg font-semibold tabular-nums text-white sm:text-2xl">
                   &lt; 1 ms
                 </div>
-                <div className="mt-0.5 text-xs text-zinc-400">JSON &amp; DOM Pruning</div>
+                <div className="mt-0.5 text-[11px] text-zinc-400 sm:text-xs">JSON &amp; DOM Pruning</div>
               </div>
               <div>
-                <div className="font-mono text-2xl font-semibold tabular-nums text-indigo-300">
+                <div className="font-mono text-lg font-semibold tabular-nums text-indigo-300 sm:text-2xl">
                   Zero Text
                 </div>
-                <div className="mt-0.5 text-xs text-zinc-400">Prompt Storage on Disk</div>
+                <div className="mt-0.5 text-[11px] text-zinc-400 sm:text-xs">Prompt Storage on Disk</div>
               </div>
               <div>
-                <div className="font-mono text-2xl font-semibold tabular-nums text-white">
+                <div className="font-mono text-lg font-semibold tabular-nums text-white sm:text-2xl">
                   4 Providers
                 </div>
-                <div className="mt-0.5 text-xs text-zinc-400">OpenAI • Claude • Gemini • OR</div>
+                <div className="mt-0.5 text-[11px] text-zinc-400 sm:text-xs">OpenAI • Claude • Gemini • OR</div>
               </div>
             </div>
           </div>
 
           {/* Right Column: Live Interactive Payload Inspector */}
-          <div className="lg:col-span-6">
+          <div className="min-w-0 lg:col-span-6">
             <Card className="overflow-hidden border-white/10 bg-[#0b0d14]/95 shadow-2xl shadow-indigo-950/30 backdrop-blur-xl">
               {/* Window Top Bar */}
               <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-4 py-3">
@@ -275,8 +275,8 @@ export function HeroSandbox() {
               </div>
 
               {/* Before / After Tabs */}
-              <Tabs defaultValue="diff" className="p-4">
-                <div className="mb-3 flex items-center justify-between">
+              <Tabs defaultValue="diff" className="p-3 sm:p-4">
+                <div className="mb-3 flex flex-wrap items-center justify-between gap-2">
                   <TabsList className="bg-zinc-900">
                     <TabsTrigger value="diff" className="font-mono text-xs">
                       Stenix Output
@@ -292,13 +292,13 @@ export function HeroSandbox() {
                 </div>
 
                 <TabsContent value="diff" className="mt-0">
-                  <pre className="h-56 overflow-auto rounded-lg border border-indigo-400/20 bg-indigo-950/20 p-4 font-mono text-xs leading-relaxed text-indigo-100">
+                  <pre className="h-48 overflow-auto rounded-lg border border-indigo-400/20 bg-indigo-950/20 p-3 font-mono text-[11px] leading-relaxed text-indigo-100 sm:h-56 sm:p-4 sm:text-xs">
                     {preset.pruned}
                   </pre>
                 </TabsContent>
 
                 <TabsContent value="raw" className="mt-0">
-                  <pre className="h-56 overflow-auto rounded-lg border border-white/10 bg-zinc-900/70 p-4 font-mono text-xs leading-relaxed text-zinc-400">
+                  <pre className="h-48 overflow-auto rounded-lg border border-white/10 bg-zinc-900/70 p-3 font-mono text-[11px] leading-relaxed text-zinc-400 sm:h-56 sm:p-4 sm:text-xs">
                     {preset.raw}
                   </pre>
                 </TabsContent>

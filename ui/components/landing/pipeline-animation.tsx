@@ -110,8 +110,8 @@ export function PipelineAnimationSection() {
     mode === "shadow" ? `${sc.rawLabel} (untouched)` : `${sc.prunedLabel} (-73%)`;
 
   return (
-    <section id="live-flow" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-7xl px-6">
+    <section id="live-flow" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         {/* Header + Controls */}
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
           <div className="max-w-2xl">
@@ -212,18 +212,18 @@ export function PipelineAnimationSection() {
         </div>
 
         {/* Animated Circuit Stage */}
-        <Card className="relative mt-10 overflow-hidden border-white/10 bg-[#0b0d14]/95 p-6 shadow-2xl shadow-indigo-950/25 lg:p-8">
+        <Card className="relative mt-8 overflow-hidden border-white/10 bg-[#0b0d14]/95 p-4 shadow-2xl shadow-indigo-950/25 sm:mt-10 sm:p-6 lg:p-8">
           <div className="bg-dot-grid pointer-events-none absolute inset-0 opacity-35" />
 
-          {/* Main 3-Node Horizontal Flow */}
-          <div className="relative grid items-stretch gap-4 lg:grid-cols-11">
+          {/* Main 3-Node Flow */}
+          <div className="relative grid items-stretch gap-2 lg:grid-cols-11 lg:gap-4">
             {/* Node 1: Agent / UI */}
             <div
               onClick={() => {
                 setPlaying(false);
                 setStep(0);
               }}
-              className={`cursor-pointer rounded-xl border p-5 transition-all duration-300 lg:col-span-3 ${
+              className={`min-w-0 cursor-pointer rounded-xl border p-4 transition-all duration-300 sm:p-5 lg:col-span-3 ${
                 step === 0
                   ? "border-sky-400/70 bg-sky-950/25 shadow-lg shadow-sky-500/15"
                   : "border-white/10 bg-zinc-950/80 hover:border-white/20"
@@ -247,7 +247,27 @@ export function PipelineAnimationSection() {
               </div>
             </div>
 
-            {/* Animated Connector 1 -> 2 */}
+            {/* Mobile Vertical Connector 1 -> 2 */}
+            <div className="flex flex-col items-center justify-center py-1 lg:hidden">
+              <svg viewBox="0 0 16 28" className="h-6 w-4">
+                <line
+                  x1="8"
+                  y1="2"
+                  x2="8"
+                  y2="22"
+                  stroke={step <= 1 ? "#38bdf8" : "rgba(56,189,248,0.35)"}
+                  strokeWidth="2.5"
+                  strokeDasharray="5 6"
+                  className={step <= 1 ? "animate-flow-dash-slow" : ""}
+                />
+                <polygon
+                  points="4,20 8,27 12,20"
+                  fill={step <= 1 ? "#38bdf8" : "rgba(255,255,255,0.25)"}
+                />
+              </svg>
+            </div>
+
+            {/* Desktop Horizontal Connector 1 -> 2 */}
             <div className="hidden items-center justify-center lg:col-span-1 lg:flex">
               <div className="flex w-full flex-col items-center gap-1">
                 <span className="font-mono text-[10px] text-zinc-500">raw</span>
@@ -286,7 +306,7 @@ export function PipelineAnimationSection() {
                 setPlaying(false);
                 setStep(1);
               }}
-              className={`cursor-pointer rounded-xl border p-5 transition-all duration-300 lg:col-span-4 ${
+              className={`min-w-0 cursor-pointer rounded-xl border p-4 transition-all duration-300 sm:p-5 lg:col-span-4 ${
                 step === 1
                   ? "border-indigo-400/80 bg-indigo-950/30 shadow-xl shadow-indigo-500/20"
                   : "border-white/10 bg-zinc-950/85 hover:border-white/20"
@@ -344,7 +364,27 @@ export function PipelineAnimationSection() {
               </div>
             </div>
 
-            {/* Animated Connector 2 -> 3 */}
+            {/* Mobile Vertical Connector 2 -> 3 */}
+            <div className="flex flex-col items-center justify-center py-1 lg:hidden">
+              <svg viewBox="0 0 16 28" className="h-6 w-4">
+                <line
+                  x1="8"
+                  y1="2"
+                  x2="8"
+                  y2="22"
+                  stroke={step === 2 ? "#818cf8" : "rgba(129,140,248,0.35)"}
+                  strokeWidth="2.5"
+                  strokeDasharray="5 6"
+                  className={step === 2 ? "animate-flow-dash-slow" : ""}
+                />
+                <polygon
+                  points="4,20 8,27 12,20"
+                  fill={step === 2 ? "#818cf8" : "rgba(255,255,255,0.25)"}
+                />
+              </svg>
+            </div>
+
+            {/* Desktop Horizontal Connector 2 -> 3 */}
             <div className="hidden items-center justify-center lg:col-span-1 lg:flex">
               <div className="flex w-full flex-col items-center gap-1">
                 <span className="font-mono text-[10px] text-indigo-300">
@@ -385,7 +425,7 @@ export function PipelineAnimationSection() {
                 setPlaying(false);
                 setStep(2);
               }}
-              className={`cursor-pointer rounded-xl border p-5 transition-all duration-300 lg:col-span-2 ${
+              className={`min-w-0 cursor-pointer rounded-xl border p-4 transition-all duration-300 sm:p-5 lg:col-span-2 ${
                 step === 2
                   ? "border-indigo-400/70 bg-indigo-950/25 shadow-lg shadow-indigo-500/15"
                   : "border-white/10 bg-zinc-950/80 hover:border-white/20"
@@ -412,8 +452,8 @@ export function PipelineAnimationSection() {
           </div>
 
           {/* Vertical Telemetry Connector + SQLite Store Row */}
-          <div className="relative mt-4 flex flex-col items-center">
-            <svg viewBox="0 0 16 32" className="hidden h-7 w-4 lg:block">
+          <div className="relative mt-3 flex flex-col items-center lg:mt-4">
+            <svg viewBox="0 0 16 32" className="h-6 w-4 lg:h-7">
               <line
                 x1="8"
                 y1="2"
@@ -490,15 +530,17 @@ export function PipelineAnimationSection() {
             ))}
           </div>
 
-          <div className="relative mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-black/50 px-4 py-2.5 font-mono text-xs">
-            <div className="flex items-center gap-2 text-zinc-300">
-              <Activity className="h-3.5 w-3.5 text-indigo-400" />
-              <span className="text-zinc-500">WIRE PAYLOAD:</span>
-              <span className={mode === "active" && step >= 1 ? "text-sky-300" : "text-zinc-300"}>
-                {mode === "active" && step >= 1 ? sc.packetSummaryPruned : sc.packetSummaryRaw}
+          <div className="relative mt-4 flex flex-wrap items-center justify-between gap-2 rounded-lg border border-white/[0.07] bg-black/50 px-3.5 py-2.5 font-mono text-[11px] sm:px-4 sm:text-xs">
+            <div className="flex min-w-0 items-start gap-2 text-zinc-300 sm:items-center">
+              <Activity className="mt-0.5 h-3.5 w-3.5 shrink-0 text-indigo-400 sm:mt-0" />
+              <span className="min-w-0 break-words">
+                <span className="text-zinc-500">WIRE: </span>
+                <span className={mode === "active" && step >= 1 ? "text-sky-300" : "text-zinc-300"}>
+                  {mode === "active" && step >= 1 ? sc.packetSummaryPruned : sc.packetSummaryRaw}
+                </span>
               </span>
             </div>
-            <span className="text-[11px] text-zinc-500">Click any node or step to pause &amp; inspect</span>
+            <span className="text-[11px] text-zinc-500">Tap any step to inspect</span>
           </div>
         </Card>
       </div>

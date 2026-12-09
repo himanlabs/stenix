@@ -6,9 +6,15 @@
     --foreground: 0 0% 98%;
   }
 
+  html {
+    scroll-behavior: smooth;
+    scroll-padding-top: 5rem;
+  }
+
   body {
     background-color: #07080d;
     color: #f8fafc;
+    overflow-x: hidden;
     font-feature-settings: "cv02", "cv03", "cv04", "cv11";
   }
 }

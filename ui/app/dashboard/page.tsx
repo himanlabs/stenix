@@ -38,10 +38,10 @@ export default function ControlPlaneDashboard() {
   }, [autoRefresh, connected, refresh]);
 
   return (
-    <div className="min-h-screen bg-[#07080d] text-zinc-100">
-      <header className="border-b border-white/[0.08] bg-[#0b0d14]/85 px-6 py-4 backdrop-blur-md">
-        <div className="mx-auto flex max-w-7xl flex-wrap items-center justify-between gap-4">
-          <div className="flex items-center gap-4">
+    <div className="min-h-screen overflow-x-hidden bg-[#07080d] text-zinc-100">
+      <header className="border-b border-white/[0.08] bg-[#0b0d14]/85 px-4 py-4 backdrop-blur-md sm:px-6">
+        <div className="mx-auto flex max-w-7xl flex-col gap-3 sm:flex-row sm:flex-wrap sm:items-center sm:justify-between sm:gap-4">
+          <div className="flex flex-wrap items-center gap-2.5 sm:gap-4">
             <Button asChild variant="ghost" size="sm" className="text-zinc-400 hover:text-white">
               <Link href="/">
                 <ArrowLeft className="mr-1.5 h-4 w-4" />
@@ -116,7 +116,7 @@ export default function ControlPlaneDashboard() {
         </div>
       </header>
 
-      <main className="mx-auto max-w-7xl px-6 py-8">
+      <main className="mx-auto max-w-7xl px-4 py-6 sm:px-6 sm:py-8">
         {!connected && (
           <div className="mb-6 flex flex-wrap items-center justify-between gap-3 rounded-xl border border-sky-400/25 bg-sky-950/20 px-4 py-3 text-xs text-sky-200">
             <div className="flex items-center gap-2">

@@ -62,8 +62,8 @@ export function BentoArchitecture() {
   ];
 
   return (
-    <section id="architecture" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-7xl px-6">
+    <section id="architecture" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="max-w-2xl">
           <Badge
             variant="outline"
@@ -115,8 +115,8 @@ export function RoiCalculator() {
   const annualSaved = estMonthlySaved * 12;
 
   return (
-    <section id="calculator" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-5xl px-6">
+    <section id="calculator" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-5xl px-4 sm:px-6">
         <div className="text-center">
           <Badge
             variant="outline"
@@ -132,8 +132,8 @@ export function RoiCalculator() {
           </p>
         </div>
 
-        <Card className="mt-12 grid gap-8 border-white/10 bg-zinc-950/90 p-8 md:grid-cols-12">
-          <div className="space-y-8 md:col-span-7">
+        <Card className="mt-10 grid gap-6 border-white/10 bg-zinc-950/90 p-5 sm:mt-12 sm:gap-8 sm:p-8 md:grid-cols-12">
+          <div className="min-w-0 space-y-8 md:col-span-7">
             <div>
               <div className="mb-3 flex justify-between text-sm">
                 <span className="text-zinc-400">Monthly LLM API Spend</span>
@@ -161,7 +161,7 @@ export function RoiCalculator() {
             </div>
           </div>
 
-          <div className="flex flex-col justify-between rounded-xl border border-indigo-400/25 bg-indigo-950/20 p-6 md:col-span-5">
+          <div className="flex min-w-0 flex-col justify-between rounded-xl border border-indigo-400/25 bg-indigo-950/20 p-5 sm:p-6 md:col-span-5">
             <div>
               <div className="font-mono text-xs uppercase text-indigo-300">
                 Estimated Monthly Savings Kept (100%)

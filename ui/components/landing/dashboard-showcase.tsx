@@ -30,8 +30,8 @@ export function DashboardShowcaseSection() {
   ];
 
   return (
-    <section id="dashboard-preview" className="border-b border-white/[0.08] py-24">
-      <div className="mx-auto max-w-7xl px-6">
+    <section id="dashboard-preview" className="border-b border-white/[0.08] py-16 sm:py-24">
+      <div className="mx-auto max-w-7xl px-4 sm:px-6">
         <div className="flex flex-col justify-between gap-6 lg:flex-row lg:items-end">
           <div className="max-w-2xl">
             <Badge
@@ -65,13 +65,13 @@ export function DashboardShowcaseSection() {
 
         {/* Browser Frame Screenshot */}
         <div className="mt-10 overflow-hidden rounded-2xl border border-white/15 bg-[#090b12] shadow-2xl shadow-indigo-950/30">
-          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-4 py-3">
-            <div className="flex items-center gap-2">
-              <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
-              <span className="h-2.5 w-2.5 rounded-full bg-zinc-700" />
-              <span className="h-2.5 w-2.5 rounded-full bg-indigo-400/80" />
-              <span className="ml-3 rounded-md border border-white/[0.07] bg-black/40 px-2.5 py-0.5 font-mono text-[11px] text-zinc-400">
-                localhost:3000/dashboard • built-in fallback on localhost:9090/dashboard
+          <div className="flex flex-wrap items-center justify-between gap-2 border-b border-white/[0.08] bg-white/[0.02] px-3 py-3 sm:px-4">
+            <div className="flex min-w-0 items-center gap-2">
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-700" />
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-zinc-700" />
+              <span className="h-2.5 w-2.5 shrink-0 rounded-full bg-indigo-400/80" />
+              <span className="ml-1 truncate rounded-md border border-white/[0.07] bg-black/40 px-2 py-0.5 font-mono text-[10px] text-zinc-400 sm:ml-2 sm:px-2.5 sm:text-[11px]">
+                localhost:3000/dashboard • :9090/dashboard
               </span>
             </div>
             <Badge
